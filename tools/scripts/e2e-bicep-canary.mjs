@@ -40,6 +40,22 @@ const TEARDOWN_POLL_MS = 10 * 1000;
 
 export const CANARY_PROJECT_NAME = "bicep-canary";
 
+export function buildAgentDrivenPrompt({ projectName = CANARY_PROJECT_NAME, region = DEFAULT_REGION, rgName }) {
+  return [
+    `Execute the APEX Bicep workflow (Steps 1 through 5: Requirements, Architect, Governance, IaC Planner, CodeGen) for project "${projectName}" in this workspace.`,
+    `Captured requirements (do not ask follow-up questions; use these exact decisions):`,
+    `- iac_tool: Bicep`,
+    `- subscription_id: ${APPROVED_SANDBOX_SUBSCRIPTION_ID}`,
+    `- tenant_id: ${APPROVED_SANDBOX_TENANT_ID}`,
+    `- region: ${region}`,
+    `- resource_group: ${rgName}`,
+    `- workload: Linux App Service Plan P0v4 (zoneRedundant: false) + Linux Web App (publicNetworkAccess: 'Disabled') + Storage Account Standard_LRS (publicNetworkAccess: 'Disabled') + Log Analytics Workspace (standard ingestion) + User-Assigned Managed Identity + Diagnostic Settings + VNet + Private Endpoints & Private DNS Zones for Storage Blob and App Service.`,
+    `- Strictly non-zonal everywhere (no zones, zoneRedundant: false).`,
+    `- Produce 00-session-state.json, 01-requirements.md, 02-architecture-assessment.md, 04-implementation-plan.md, infra/bicep/${projectName}/main.bicep, and 05-iac-handoff.json.`,
+    `- Do NOT execute live Azure deployment writes (stop after Step 5 CodeGen and validation).`,
+  ].join("\n");
+}
+
 export function assertApprovedSandboxScope(account, requestedSubscription = null) {
   if (
     requestedSubscription &&
@@ -738,6 +754,7 @@ function sweepStaleResourceGroups() {
 export async function runBicepCanary({
   mode = "preview",
   sandboxAutoApprove = false,
+  agentDriven = false,
   region = DEFAULT_REGION,
   requestedDriver = "auto",
   requestedSubscription = null,
@@ -814,12 +831,34 @@ export async function runBicepCanary({
   let failureError = null;
 
   try {
-    // 4. Generate & statically validate canonical canary Bicep + APEX session artifacts
+    // 4. Generate & statically validate canary Bicep + APEX session artifacts
     const projectDir = path.join(workspace, "agent-output", CANARY_PROJECT_NAME);
     const bicepDir = path.join(workspace, "infra", "bicep", CANARY_PROJECT_NAME);
     fs.mkdirSync(path.join(projectDir, "_meta"), { recursive: true });
 
-    const { mainPath, mainBicep } = generateCanaryBicepFiles(bicepDir, { region, suffix });
+    let mainPath;
+    let mainBicep;
+    if (agentDriven) {
+      const prompt = buildAgentDrivenPrompt({ projectName: CANARY_PROJECT_NAME, region, rgName });
+      const agentRes = runCmd("copilot", ["-p", prompt, "--allow-all-tools"], {
+        cwd: workspace,
+        timeoutMs: 900_000,
+        allowFail: true,
+      });
+      if (/USER_INPUT_REQUIRED/i.test(`${agentRes.stdout}\n${agentRes.stderr}`)) {
+        throw new Error("Agent-driven canary blocked on USER_INPUT_REQUIRED.");
+      }
+      if (!agentRes.ok) {
+        throw new Error(`Agent-driven copilot -p failed (exit ${agentRes.status}):\n${agentRes.stderr || agentRes.stdout}`);
+      }
+      mainPath = path.join(bicepDir, "main.bicep");
+      if (!fs.existsSync(mainPath)) {
+        throw new Error(`Agent-driven canary did not produce ${mainPath}`);
+      }
+      mainBicep = fs.readFileSync(mainPath, "utf8");
+    } else {
+      ({ mainPath, mainBicep } = generateCanaryBicepFiles(bicepDir, { region, suffix }));
+    }
     const staticCheck = assertCanaryBicepConstraints(mainBicep);
     if (!staticCheck.ok) {
       throw new Error(`Canary Bicep static constraints failed: ${staticCheck.errors.join("; ")}`);
@@ -1064,6 +1103,7 @@ if (
     options: {
       mode: { type: "string" },
       "sandbox-auto-approve": { type: "boolean", default: false },
+      "agent-driven": { type: "boolean", default: false },
       region: { type: "string", default: DEFAULT_REGION },
       driver: { type: "string", default: "auto" },
       subscription: { type: "string" },
@@ -1099,6 +1139,7 @@ if (
     const result = await runBicepCanary({
       mode: values.mode ?? "preview",
       sandboxAutoApprove: values["sandbox-auto-approve"],
+      agentDriven: values["agent-driven"],
       region: values.region,
       requestedDriver: values.driver,
       requestedSubscription: values.subscription ?? null,

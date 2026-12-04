@@ -117,8 +117,15 @@ npm run check:e2e
 # Preview-only (zero cloud writes; compiles & statically validates Bicep):
 npm run e2e:bicep -- --mode preview
 
+# Agent-driven preview (drives APEX Steps 1->5 via `copilot -p`, zero cloud writes):
+npm run e2e:bicep -- --mode preview --agent-driven
+
 # Automated sandbox live deploy + control-plane verification + blocking verified RG teardown:
 npm run e2e:bicep -- --mode live --sandbox-auto-approve
+
+# Terraform canary (strictly local state — never uses Azure Storage backend):
+npm run e2e:terraform -- --mode preview
+npm run e2e:terraform -- --mode live --sandbox-auto-approve
 
 # Recovery cleanup for a specific interrupted run:
 npm run e2e:bicep -- --cleanup-run <runId>

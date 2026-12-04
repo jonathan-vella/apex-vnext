@@ -13,8 +13,14 @@ import {
   assertLiveDeployBudget,
   assertSweepAllowed,
   assertWhatIfNonDestructive,
+  buildAgentDrivenPrompt,
   resolveDeployDriver,
 } from "../scripts/e2e-bicep-canary.mjs";
+import {
+  assertCanaryTerraformConstraints,
+  assertTerraformPlanNonDestructive,
+  generateCanaryTerraformFiles,
+} from "../scripts/e2e-terraform-canary.mjs";
 import {
   classifyHealEligibility,
   parsePorcelainZ,
@@ -252,5 +258,44 @@ test("advisory pretool-guard blocks mutating deploy before Step 6 is in_progress
     assert.equal(allowed, null);
   } finally {
     fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("terraform canary enforces local backend (no azurerm storage state), non-zonal P0v4, and Private Endpoints", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "apex-tf-unit-"));
+  try {
+    const { mainTf } = generateCanaryTerraformFiles(tmp, {
+      region: "swedencentral",
+      suffix: "abc12345",
+      rgName: "rg-apex-tf-e2e-test",
+      statePath: path.join(tmp, "terraform.tfstate"),
+    });
+    assert.equal(assertCanaryTerraformConstraints(mainTf).ok, true);
+
+    const badRemoteBackend = mainTf.replace('backend "local"', 'backend "azurerm"');
+    const backendRes = assertCanaryTerraformConstraints(badRemoteBackend);
+    assert.equal(backendRes.ok, false);
+    assert.ok(backendRes.errors.some((e) => /azurerm/i.test(e)));
+
+    const badZonal = mainTf.replace("zone_balancing_enabled = false", "zone_balancing_enabled = true");
+    assert.equal(assertCanaryTerraformConstraints(badZonal).ok, false);
+
+    assert.equal(
+      assertTerraformPlanNonDestructive({ resource_changes: [{ address: "a", change: { actions: ["create"] } }] }).ok,
+      true,
+    );
+    assert.equal(
+      assertTerraformPlanNonDestructive({
+        resource_changes: [{ address: "a", change: { actions: ["delete", "create"] } }],
+      }).ok,
+      false,
+    );
+
+    const prompt = buildAgentDrivenPrompt({ rgName: "rg-apex-e2e-test" });
+    assert.ok(prompt.includes(APPROVED_SANDBOX_SUBSCRIPTION_ID));
+    assert.ok(prompt.includes("P0v4"));
+    assert.ok(prompt.includes("Do NOT execute live Azure deployment writes"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
