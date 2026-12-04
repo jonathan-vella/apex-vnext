@@ -44,8 +44,63 @@ const TEARDOWN_POLL_MS = 10 * 1000;
 
 export const TERRAFORM_CANARY_PROJECT = "terraform-canary";
 
+export function buildTerraformAgentDrivenPrompt({
+  projectName = TERRAFORM_CANARY_PROJECT,
+  region = DEFAULT_REGION,
+  rgName,
+  statePath,
+}) {
+  const normalizedStatePath = String(statePath ?? "terraform.tfstate").replaceAll("\\", "/");
+  return [
+    `Execute the APEX Terraform workflow (Steps 1 through 5: Requirements, Architect, Governance, IaC Planner, CodeGen) for project "${projectName}" in this workspace.`,
+    `All preview-only gates (Steps 1 through 5) are pre-authorized for this automated unattended canary. Do NOT pause for confirmation or ask follow-up questions; proceed directly through Step 5 CodeGen using these complete captured discovery answers:`,
+    `- industry: Technology / software`,
+    `- company_size: Mid-market`,
+    `- system_description: Internal API / integration service`,
+    `- business_objective: Build and test applications faster`,
+    `- scenario: Greenfield — new workload`,
+    `- target_environments: ["dev"]`,
+    `- timeline: Within 2 weeks`,
+    `- daily_users: Up to 50`,
+    `- peak_concurrent_users: Fewer than 10`,
+    `- monthly_budget: 100–500/month`,
+    `- budget_classification: Planning target (not a hard spending cap)`,
+    `- budget_currency: USD`,
+    `- cost_monitoring_mode: Alerts only (Azure Budget notifications, no automated shutdown)`,
+    `- cost_monitoring_recipients: ["apex-canary@example.invalid"]`,
+    `- performance_target: Not sure — standard dev/test latency (<500ms p95)`,
+    `- service_tier_preference: Minimum compliant dev tier using exact workload pins (P0v4 Linux App Service Plan, Standard_LRS Storage, PerGB2018 Log Analytics)`,
+    `- reservation_commitment: Pay-as-you-go (no reserved instances or savings plans)`,
+    `- environment_sku_preferences: Single dev environment with exact pinned SKUs (P0v4, Standard_LRS, PerGB2018)`,
+    `- data_sensitivity: ["Synthetic test data"]`,
+    `- availability_target: Dev/test — occasional downtime acceptable`,
+    `- recovery_profile: Relaxed — recover within a day; up to half a day of data loss`,
+    `- iac_tool: Terraform`,
+    `- target_region: Sweden Central (${region})`,
+    `- private_client_access: Only applications need access; no direct human data access`,
+    `- monitoring_network_requirement: Authenticated public monitoring permitted if policy allows`,
+    `- monitoring_access_scope: Include suitable monitoring access in this project`,
+    `- authentication_requirement: Applications/services only`,
+    `- compliance: ["No specific regulatory framework"]`,
+    `- governance_policy_source: assumed standard Corp baseline (explicitly accepted; no live Azure policy queries required)`,
+    `- subscription_id: ${APPROVED_SANDBOX_SUBSCRIPTION_ID}`,
+    `- tenant_id: ${APPROVED_SANDBOX_TENANT_ID}`,
+    `- region: ${region}`,
+    `- resource_group: ${rgName}`,
+    `- state_backend: Strictly LOCAL Terraform state using \`backend "local" { path = "${normalizedStatePath}" }\` — NEVER use \`backend "azurerm"\` (Storage Accounts in this environment require Private Endpoints).`,
+    `- workload: Non-zonal Linux App Service Plan P0v4 (\`azurerm_service_plan\` with \`sku_name = "P0v4"\`, \`zone_balancing_enabled = false\`) + Linux Web App (\`azurerm_linux_web_app\` with \`public_network_access_enabled = false\`) + Storage Account \`Standard_LRS\` (\`azurerm_storage_account\` with \`public_network_access_enabled = false\`) + Log Analytics Workspace (\`azurerm_log_analytics_workspace\`, standard ingestion) + User-Assigned Managed Identity (\`azurerm_user_assigned_identity\`) + Diagnostic Settings (\`azurerm_monitor_diagnostic_setting\`) + VNet (\`azurerm_virtual_network\`) + Private Endpoints (\`azurerm_private_endpoint\`) & Private DNS Zones (\`azurerm_private_dns_zone\`) for Storage Blob (\`privatelink.blob.core.windows.net\`) and App Service (\`privatelink.azurewebsites.net\`).`,
+    `- Strictly non-zonal everywhere (no zones lists, \`zone_balancing_enabled = false\`).`,
+    `- If any specialist subagent lacks direct rubber-duck access, dispatch rubber-duck from the parent APEX orchestrator and record reviews via apex_review.`,
+    `- Produce agent-output/${projectName}/_meta/00-session-state.json, agent-output/${projectName}/01-requirements.md, agent-output/${projectName}/02-architecture-assessment.md, agent-output/${projectName}/04-implementation-plan.md, infra/terraform/${projectName}/main.tf, and agent-output/${projectName}/05-iac-handoff.json.`,
+    `- Ensure agent-output/${projectName}/05-iac-handoff.json includes iac_tool="Terraform", subscription_id="${APPROVED_SANDBOX_SUBSCRIPTION_ID}", region="${region}", resource_group="${rgName}", and entrypoint="infra/terraform/${projectName}/main.tf".`,
+    `- Do NOT execute live Azure deployment writes (stop after Step 5 CodeGen and validation).`,
+  ].join("\n");
+}
+
 export function assertCanaryTerraformConstraints(hclSource) {
-  const text = String(hclSource ?? "");
+  const text = Array.isArray(hclSource)
+    ? hclSource.map((s) => String(s?.content ?? s)).join("\n")
+    : String(hclSource ?? "");
   const errors = [];
 
   if (/backend\s+"azurerm"/i.test(text)) {
@@ -324,6 +379,68 @@ output "app_service_plan_name" {
   return { mainPath, mainTf };
 }
 
+function listFilesRelative(dir, rootDir = dir) {
+  if (!fs.existsSync(dir)) return [];
+  const results = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === ".terraform") continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...listFilesRelative(full, rootDir));
+    } else {
+      results.push(path.relative(rootDir, full).replaceAll("\\", "/"));
+    }
+  }
+  return results.sort();
+}
+
+function collectTerraformSources(tfDir) {
+  if (!fs.existsSync(tfDir)) return [];
+  const sources = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === ".terraform") continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.name.endsWith(".tf")) {
+        sources.push({ path: path.relative(tfDir, full).replaceAll("\\", "/"), content: fs.readFileSync(full, "utf8") });
+      }
+    }
+  };
+  walk(tfDir);
+  return sources.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+function validateTerraformHandoff(
+  handoff,
+  { expectedSubscription = APPROVED_SANDBOX_SUBSCRIPTION_ID, expectedRegion = DEFAULT_REGION, expectedRg = null } = {},
+) {
+  const iacTool = String(handoff?.iac_tool ?? handoff?.iacTool ?? "").toLowerCase();
+  if (iacTool !== "terraform") {
+    throw new Error(`Handoff iac_tool "${iacTool || "<missing>"}" is not Terraform.`);
+  }
+  if (
+    handoff?.subscription_id &&
+    String(handoff.subscription_id).toLowerCase() !== expectedSubscription.toLowerCase()
+  ) {
+    throw new Error(
+      `Handoff subscription_id "${handoff.subscription_id}" mismatches approved sandbox ${expectedSubscription}.`,
+    );
+  }
+  if (handoff?.region && String(handoff.region).toLowerCase() !== expectedRegion.toLowerCase()) {
+    throw new Error(`Handoff region "${handoff.region}" mismatches expected region "${expectedRegion}".`);
+  }
+  if (expectedRg && handoff?.resource_group && handoff.resource_group !== expectedRg) {
+    throw new Error(`Handoff resource_group "${handoff.resource_group}" mismatches target RG "${expectedRg}".`);
+  }
+}
+
+function saveRunState(stateFile, state) {
+  fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+  fs.writeFileSync(stateFile, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+}
+
 function runCmd(cmd, args, { cwd = REPO_ROOT, env = process.env, timeoutMs = 300_000, allowFail = false } = {}) {
   const isWinCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(cmd);
   const res = spawnSync(cmd, args, {
@@ -382,6 +499,7 @@ function blockingDeleteResourceGroup(rgName) {
 export async function runTerraformCanary({
   mode = "preview",
   sandboxAutoApprove = false,
+  agentDriven = false,
   region = DEFAULT_REGION,
   requestedSubscription = null,
   keepWorkspace = false,
@@ -399,6 +517,9 @@ export async function runTerraformCanary({
   assertApprovedSandboxScope(account, requestedSubscription);
 
   // 2. Terraform + plugin preflight
+  if (agentDriven) {
+    runCmd("copilot", ["--version"], { timeoutMs: 15_000 });
+  }
   const tfCheck = runCmd("terraform", ["version"], { allowFail: true, timeoutMs: 15_000 });
   if (!tfCheck.ok) {
     throw new Error("Terraform CLI is not installed on PATH. Install Terraform >= 1.9.0 to run e2e:terraform.");
@@ -413,50 +534,168 @@ export async function runTerraformCanary({
 
   const runId = `${Date.now().toString(36)}-${randomBytes(3).toString("hex")}`;
   const runDir = path.join(STATE_ROOT, `run-${runId}`);
+  const stateFile = path.join(runDir, `run-${runId}.json`);
   const workspace = path.join(runDir, "workspace");
+  const projectDir = path.join(workspace, "agent-output", TERRAFORM_CANARY_PROJECT);
   const tfDir = path.join(workspace, "infra", "terraform", TERRAFORM_CANARY_PROJECT);
   const localStatePath = path.join(runDir, "terraform.tfstate");
   const rgName = `rg-apex-tf-e2e-${runId}`;
   const suffix = runId.replace(/[^a-z0-9]/gi, "").toLowerCase().slice(-10);
 
+  fs.mkdirSync(path.join(projectDir, "_meta"), { recursive: true });
+
   const state = {
     schemaVersion: "apex-terraform-canary-v1",
     runId,
     mode,
+    agentDriven,
     region,
     resourceGroup: rgName,
+    workspace,
     stateBackend: "local",
     localStatePath,
     liveDeploysUsed: 0,
     rgCreated: false,
     rgDeletedConfirmed: false,
+    steps: {},
+    startedAt: new Date().toISOString(),
   };
+  saveRunState(stateFile, state);
 
   let failureError = null;
   let teardownResult = null;
   let tfApplyStarted = false;
 
   try {
-    const { mainPath, mainTf } = generateCanaryTerraformFiles(tfDir, {
-      region,
-      suffix,
-      rgName,
-      statePath: localStatePath,
-    });
+    let mainPath;
+    if (agentDriven) {
+      // Install built plugin into isolated COPILOT_HOME and isolate Azure credentials
+      const isolatedHome = path.join(runDir, "isolated-copilot-home");
+      const isolatedAzDir = path.join(runDir, "isolated-azure-config");
+      fs.mkdirSync(isolatedHome, { recursive: true });
+      fs.mkdirSync(isolatedAzDir, { recursive: true });
+      const agentEnv = {};
+      for (const [k, v] of Object.entries(process.env)) {
+        if (/^(AZURE_|ARM_|AZD_|MSI_|IDENTITY_)/i.test(k)) continue;
+        agentEnv[k] = v;
+      }
+      agentEnv.COPILOT_HOME = isolatedHome;
+      agentEnv.COPILOT_AUTO_UPDATE = "false";
+      agentEnv.AZURE_CONFIG_DIR = isolatedAzDir;
 
-    const staticCheck = assertCanaryTerraformConstraints(mainTf);
+      const builtPluginsReal = fs.realpathSync(BUILT_PLUGINS_DIR);
+      runCmd("copilot", ["plugin", "marketplace", "add", builtPluginsReal], {
+        cwd: workspace,
+        env: agentEnv,
+        timeoutMs: 120_000,
+      });
+      runCmd("copilot", ["plugin", "install", "apex@apex-plugins"], {
+        cwd: workspace,
+        env: agentEnv,
+        timeoutMs: 120_000,
+      });
+
+      const prompt = buildTerraformAgentDrivenPrompt({
+        projectName: TERRAFORM_CANARY_PROJECT,
+        region,
+        rgName,
+        statePath: localStatePath,
+      });
+      const copilotArgs = [
+        "-p",
+        prompt,
+        "--agent",
+        "apex:apex",
+        "--add-dir",
+        builtPluginsReal,
+        "--trust-folder",
+        "--no-ask-user",
+        "--allow-tool",
+        "read",
+        "--allow-tool",
+        "write",
+        "--allow-tool",
+        "apex-mcp",
+        "--allow-tool",
+        "apex-azure-mcp",
+      ];
+      const agentStart = Date.now();
+      const agentRes = runCmd("copilot", copilotArgs, {
+        cwd: workspace,
+        env: agentEnv,
+        timeoutMs: 900_000,
+        allowFail: true,
+      });
+      state.steps.agentDriven = {
+        ok: agentRes.ok,
+        exitCode: agentRes.status,
+        durationMs: Date.now() - agentStart,
+        agent: "apex:apex",
+        stdoutTail: agentRes.stdout.slice(-20_000),
+        stderrTail: agentRes.stderr.slice(-10_000),
+        workspaceFiles: listFilesRelative(workspace),
+      };
+      saveRunState(stateFile, state);
+
+      if (/USER_INPUT_REQUIRED/i.test(`${agentRes.stdout}\n${agentRes.stderr}`)) {
+        throw new Error("Agent-driven Terraform canary blocked on USER_INPUT_REQUIRED.");
+      }
+      if (!agentRes.ok) {
+        throw new Error(`Agent-driven copilot -p failed (exit ${agentRes.status}):\n${agentRes.stderr || agentRes.stdout}`);
+      }
+      mainPath = path.join(tfDir, "main.tf");
+      if (!fs.existsSync(mainPath)) {
+        throw new Error(
+          `Agent-driven Terraform canary did not produce ${mainPath} (files: ${state.steps.agentDriven.workspaceFiles.join(", ") || "none"}; see ${stateFile})`,
+        );
+      }
+    } else {
+      ({ mainPath } = generateCanaryTerraformFiles(tfDir, {
+        region,
+        suffix,
+        rgName,
+        statePath: localStatePath,
+      }));
+    }
+
+    const tfSources = collectTerraformSources(tfDir);
+    if (tfSources.length === 0) {
+      throw new Error(`No .tf files found in ${tfDir}`);
+    }
+    const staticCheck = assertCanaryTerraformConstraints(tfSources);
     if (!staticCheck.ok) {
       throw new Error(`Canary Terraform static constraints failed: ${staticCheck.errors.join("; ")}`);
+    }
+
+    const handoffPath = path.join(projectDir, "05-iac-handoff.json");
+    if (agentDriven) {
+      if (!fs.existsSync(handoffPath)) {
+        throw new Error(`Agent-driven Terraform canary did not produce ${handoffPath}`);
+      }
+      const handoff = JSON.parse(fs.readFileSync(handoffPath, "utf8"));
+      validateTerraformHandoff(handoff, {
+        expectedSubscription: APPROVED_SANDBOX_SUBSCRIPTION_ID,
+        expectedRegion: region,
+        expectedRg: rgName,
+      });
     }
 
     runCmd("terraform", ["init", "-input=false"], { cwd: tfDir, timeoutMs: 180_000 });
     runCmd("terraform", ["validate"], { cwd: tfDir, timeoutMs: 60_000 });
 
-    const previewHash = createHash("sha256").update(mainTf).digest("hex");
+    const combinedTf = tfSources.map((s) => `# ${s.path}\n${s.content}`).join("\n");
+    const previewHash = createHash("sha256").update(combinedTf).digest("hex");
+    state.steps.codegen = { ok: true, mainPath, tfFiles: tfSources.map((s) => s.path), previewHash };
+    saveRunState(stateFile, state);
+
     if (mode === "preview") {
+      state.completedAt = new Date().toISOString();
+      state.ok = true;
+      saveRunState(stateFile, state);
       return {
         ok: true,
         mode: "preview",
+        agentDriven,
         runId,
         region,
         resourceGroup: rgName,
@@ -585,6 +824,7 @@ if (
     options: {
       mode: { type: "string", default: "preview" },
       "sandbox-auto-approve": { type: "boolean", default: false },
+      "agent-driven": { type: "boolean", default: false },
       region: { type: "string", default: DEFAULT_REGION },
       subscription: { type: "string" },
       "keep-workspace": { type: "boolean", default: false },
@@ -596,6 +836,7 @@ if (
     const result = await runTerraformCanary({
       mode: values.mode,
       sandboxAutoApprove: values["sandbox-auto-approve"],
+      agentDriven: values["agent-driven"],
       region: values.region,
       requestedSubscription: values.subscription ?? null,
       keepWorkspace: values["keep-workspace"],

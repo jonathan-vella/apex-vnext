@@ -21,6 +21,7 @@ import {
 import {
   assertCanaryTerraformConstraints,
   assertTerraformPlanNonDestructive,
+  buildTerraformAgentDrivenPrompt,
   generateCanaryTerraformFiles,
 } from "../scripts/e2e-terraform-canary.mjs";
 import {
@@ -375,6 +376,33 @@ test("terraform canary enforces local backend (no azurerm storage state), non-zo
     assert.ok(prompt.includes(APPROVED_SANDBOX_SUBSCRIPTION_ID));
     assert.ok(prompt.includes("P0v4"));
     assert.ok(prompt.includes("Do NOT execute live Azure deployment writes"));
+
+    const tfPrompt = buildTerraformAgentDrivenPrompt({
+      rgName: "rg-apex-tf-e2e-test",
+      statePath: "C:\\tmp\\apex-tf\\terraform.tfstate",
+    });
+    assert.ok(tfPrompt.includes(APPROVED_SANDBOX_SUBSCRIPTION_ID));
+    assert.ok(tfPrompt.includes(APPROVED_SANDBOX_TENANT_ID));
+    assert.ok(tfPrompt.includes('backend "local"'));
+    assert.ok(tfPrompt.includes("C:/tmp/apex-tf/terraform.tfstate"));
+    assert.ok(tfPrompt.includes("P0v4"));
+    assert.ok(tfPrompt.includes("public_network_access_enabled = false"));
+    assert.ok(tfPrompt.includes("Do NOT execute live Azure deployment writes"));
+
+    // Multi-file modular Terraform constraint check
+    const modularSources = [
+      { path: "providers.tf", content: 'terraform { backend "local" { path = "terraform.tfstate" } }' },
+      { path: "compute.tf", content: 'resource "azurerm_service_plan" "p" { sku_name = "P0v4" zone_balancing_enabled = false }\nresource "azurerm_linux_web_app" "a" { public_network_access_enabled = false }' },
+      { path: "data.tf", content: 'resource "azurerm_storage_account" "s" { public_network_access_enabled = false }\nresource "azurerm_log_analytics_workspace" "l" {}\nresource "azurerm_user_assigned_identity" "u" {}' },
+      { path: "network.tf", content: 'resource "azurerm_private_endpoint" "pe" {}\nresource "azurerm_private_dns_zone" "dns" {}' },
+    ];
+    assert.equal(assertCanaryTerraformConstraints(modularSources).ok, true);
+
+    const modularWithRemoteBackend = [
+      ...modularSources,
+      { path: "backend.tf", content: 'terraform { backend "azurerm" {} }' },
+    ];
+    assert.equal(assertCanaryTerraformConstraints(modularWithRemoteBackend).ok, false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
