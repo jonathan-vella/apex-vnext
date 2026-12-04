@@ -7,9 +7,11 @@ import { classifyCheckFailure } from "../scripts/check-e2e.mjs";
 import {
   APPROVED_SANDBOX_SUBSCRIPTION_ID,
   APPROVED_SANDBOX_TENANT_ID,
+  acquireRunLock,
   assertApprovedSandboxScope,
   assertCanaryBicepConstraints,
   assertControlPlaneVerification,
+  assertL3PolicyPrecheck,
   assertLiveDeployBudget,
   assertSweepAllowed,
   assertWhatIfNonDestructive,
@@ -23,6 +25,7 @@ import {
 } from "../scripts/e2e-terraform-canary.mjs";
 import {
   classifyHealEligibility,
+  parseNameStatusZ,
   parsePorcelainZ,
   scrubAzureEnv,
   validateProtectedPaths,
@@ -34,6 +37,9 @@ test("failure classifier separates azure_env, code_or_prompt, and non_healable c
   assert.equal(classifyCheckFailure("bicep-preview", "RequestDisallowedByPolicy: denied"), "azure_env");
   assert.equal(classifyCheckFailure("test-all", "AssertionError: expected true"), "code_or_prompt");
   assert.equal(classifyCheckFailure("bicep-preview", "error BCP037: property not allowed"), "code_or_prompt");
+  assert.equal(classifyCheckFailure("recall-pytest", "spawn python3 ENOENT"), "non_healable");
+  assert.equal(classifyCheckFailure("recall-pytest", "ModuleNotFoundError: No module named 'pytest'"), "non_healable");
+  assert.equal(classifyCheckFailure("recall-pytest", "spawnSync python ETIMEDOUT"), "non_healable");
   assert.equal(classifyCheckFailure("bicep-preview", "USER_INPUT_REQUIRED waiting on form"), "non_healable");
   assert.equal(classifyCheckFailure("unknown-step", "some opaque model glitch"), "non_healable");
 
@@ -97,23 +103,33 @@ test("fail-closed protected-path gate catches staged, unstaged, untracked, and r
 
   const safeOnly = validateProtectedPaths(parsePorcelainZ(" M tools/scripts/check-e2e.mjs\0"));
   assert.equal(safeOnly.ok, true);
+
+  // Also catches protected files already committed by the repair agent via git diff --name-status -z
+  const committedDiff = parseNameStatusZ("M\0tools/scripts/check-e2e.mjs\0M\0tools/schemas/iac-handoff.schema.json\0");
+  assert.equal(validateProtectedPaths(committedDiff).ok, false);
 });
 
-test("scrubAzureEnv removes cloud credentials before repair agent execution", () => {
-  const clean = scrubAzureEnv({
-    PATH: "/usr/bin",
-    AZURE_CLIENT_SECRET: "secret",
-    ARM_SUBSCRIPTION_ID: "sub",
-    AZD_ENV_NAME: "prod",
-    MSI_ENDPOINT: "http://169.254.169.254",
-    NODE_ENV: "test",
-  });
+test("scrubAzureEnv removes cloud credentials and isolates AZURE_CONFIG_DIR", () => {
+  const tmpAzDir = path.join(os.tmpdir(), "apex-az-isolated-test");
+  const clean = scrubAzureEnv(
+    {
+      PATH: "/usr/bin",
+      AZURE_CLIENT_SECRET: "secret",
+      ARM_SUBSCRIPTION_ID: "sub",
+      AZD_ENV_NAME: "prod",
+      MSI_ENDPOINT: "http://169.254.169.254",
+      NODE_ENV: "test",
+    },
+    { isolatedAzureConfigDir: tmpAzDir },
+  );
   assert.equal(clean.PATH, "/usr/bin");
   assert.equal(clean.NODE_ENV, "test");
   assert.equal(clean.AZURE_CLIENT_SECRET, undefined);
   assert.equal(clean.ARM_SUBSCRIPTION_ID, undefined);
   assert.equal(clean.AZD_ENV_NAME, undefined);
   assert.equal(clean.MSI_ENDPOINT, undefined);
+  assert.equal(clean.AZURE_CONFIG_DIR, tmpAzDir);
+  fs.rmSync(tmpAzDir, { recursive: true, force: true });
 });
 
 test("resolveDeployDriver selects auto driver and fails closed on handoff scope mismatch", () => {
@@ -215,14 +231,78 @@ test("live deploy budget, preview no-sweep, what-if, and control-plane verificat
       { name: "pe1", privateLinkServiceConnections: [{ privateLinkServiceConnectionState: { status: "Approved" } }] },
       { name: "pe2", privateLinkServiceConnections: [{ privateLinkServiceConnectionState: { status: "Approved" } }] },
     ],
-    privateDnsZones: [{ name: "z1" }, { name: "z2" }],
+    privateDnsZones: [
+      { name: "privatelink.blob.core.windows.net" },
+      { name: "privatelink.azurewebsites.net" },
+    ],
     privateDnsVnetLinks: [
       { name: "l1", provisioningState: "Succeeded" },
       { name: "l2", provisioningState: "Succeeded" },
     ],
-    privateDnsARecords: [{ name: "a1" }, { name: "a2" }],
+    privateDnsARecords: [
+      { zone: "privatelink.blob.core.windows.net", name: "st", ipv4Addresses: ["10.42.2.4"] },
+      { zone: "privatelink.azurewebsites.net", name: "app", ipv4Addresses: ["10.42.2.5"] },
+    ],
   });
   assert.equal(cpOk.ok, true);
+
+  // Two A-records in sites zone with zero in blob zone MUST fail per-zone DNS check
+  const cpMissingBlobDns = assertControlPlaneVerification({
+    resources: [{ name: "st", provisioningState: "Succeeded", zones: [] }],
+    storageAccount: { publicNetworkAccess: "Disabled" },
+    webApp: { publicNetworkAccess: "Disabled" },
+    appServicePlan: { sku: { name: "P0v4" }, zoneRedundant: false },
+    privateEndpoints: [
+      { name: "pe1", privateLinkServiceConnections: [{ privateLinkServiceConnectionState: { status: "Approved" } }] },
+      { name: "pe2", privateLinkServiceConnections: [{ privateLinkServiceConnectionState: { status: "Approved" } }] },
+    ],
+    privateDnsZones: [
+      { name: "privatelink.blob.core.windows.net" },
+      { name: "privatelink.azurewebsites.net" },
+    ],
+    privateDnsVnetLinks: [
+      { name: "l1", provisioningState: "Succeeded" },
+      { name: "l2", provisioningState: "Succeeded" },
+    ],
+    privateDnsARecords: [
+      { zone: "privatelink.azurewebsites.net", name: "app", ipv4Addresses: ["10.42.2.5"] },
+      { zone: "privatelink.azurewebsites.net", name: "app.scm", ipv4Addresses: ["10.42.2.5"] },
+    ],
+  });
+  assert.equal(cpMissingBlobDns.ok, false);
+  assert.ok(cpMissingBlobDns.errors.some((e) => /privatelink\.blob\.core\.windows\.net/.test(e)));
+
+  // L3 policy precheck blocks active Deny policies and ignores DoNotEnforce/Audit
+  assert.equal(
+    assertL3PolicyPrecheck([
+      {
+        name: "deny-regions",
+        enforcementMode: "Default",
+        parameters: { effect: { value: "Deny" }, listOfAllowedLocations: { value: ["eastus2"] } },
+      },
+    ], { region: "swedencentral" }).deploy_gate,
+    "BLOCK",
+  );
+  assert.equal(
+    assertL3PolicyPrecheck([
+      {
+        name: "audit-regions",
+        enforcementMode: "DoNotEnforce",
+        parameters: { effect: { value: "Deny" }, listOfAllowedLocations: { value: ["eastus2"] } },
+      },
+    ], { region: "swedencentral" }).deploy_gate,
+    "PROCEED",
+  );
+
+  // Exclusive run lock rejects concurrent acquisition while owner PID is alive
+  const lockTmp = fs.mkdtempSync(path.join(os.tmpdir(), "apex-lock-test-"));
+  try {
+    const lf = path.join(lockTmp, "active.lock");
+    assert.equal(acquireRunLock(lf), true);
+    assert.throws(() => acquireRunLock(lf), /already held by an active process/);
+  } finally {
+    fs.rmSync(lockTmp, { recursive: true, force: true });
+  }
 
   const cpBad = assertControlPlaneVerification({
     resources: [{ name: "app", provisioningState: "Succeeded", zones: ["1"] }],

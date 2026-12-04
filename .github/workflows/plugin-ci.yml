@@ -23,10 +23,12 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "26.x"
+          cache: "npm"
 
       - uses: actions/setup-python@v7
         with:
           python-version: "3.15"
+          cache: "pip"
 
       - name: Verify runtime baselines
         shell: bash
@@ -44,7 +46,7 @@ jobs:
       - name: Install Python test dependencies
         shell: bash
         run: |
-          python -m pip install --upgrade pytest openpyxl matplotlib
+          python -m pip install --upgrade pytest pytest-xdist openpyxl matplotlib
           python -m pip install -e tools/apex-recall
 
       - name: Run Phase 1–4 validation & lifecycle matrix
@@ -56,4 +58,5 @@ jobs:
           npm run validate:plugins
           npm run test:mcp
           npm run test:phase4
-          python -m pytest tools/apex-recall/tests -v
+          npm run test:e2e-unit
+          python -m pytest tools/apex-recall/tests -n auto -v

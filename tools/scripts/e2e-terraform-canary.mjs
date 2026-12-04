@@ -434,6 +434,7 @@ export async function runTerraformCanary({
 
   let failureError = null;
   let teardownResult = null;
+  let tfApplyStarted = false;
 
   try {
     const { mainPath, mainTf } = generateCanaryTerraformFiles(tfDir, {
@@ -499,6 +500,7 @@ export async function runTerraformCanary({
       throw new Error(`Terraform plan has destructive actions: ${planCheck.destructiveAddresses.join(", ")}`);
     }
 
+    tfApplyStarted = true;
     runCmd("terraform", ["apply", "-input=false", "-auto-approve", planFile], { cwd: tfDir, timeoutMs: 600_000 });
 
     const outputs = JSON.parse(runCmd("terraform", ["output", "-json"], { cwd: tfDir }).stdout);
@@ -516,7 +518,14 @@ export async function runTerraformCanary({
     const privateDnsARecords = [];
     for (const zone of privateDnsZones) {
       privateDnsVnetLinks.push(...(azJson(["network", "private-dns", "link", "vnet", "list", "-g", rgName, "-z", zone.name]) || []));
-      privateDnsARecords.push(...(azJson(["network", "private-dns", "record-set", "a", "list", "-g", rgName, "-z", zone.name]) || []));
+      const records = azJson(["network", "private-dns", "record-set", "a", "list", "-g", rgName, "-z", zone.name]) || [];
+      for (const rec of records) {
+        privateDnsARecords.push({
+          zone: zone.name,
+          name: rec.name,
+          ipv4Addresses: (rec.aRecords || []).map((a) => a.ipv4Address).filter(Boolean),
+        });
+      }
     }
 
     const verify = assertControlPlaneVerification({
@@ -532,13 +541,14 @@ export async function runTerraformCanary({
     if (!verify.ok) {
       throw new Error(`Live Terraform control-plane verification failed:\n- ${verify.errors.join("\n- ")}`);
     }
-
-    // Destroy via Terraform first (ordered teardown avoids Web/serverFarm race)
-    runCmd("terraform", ["destroy", "-input=false", "-auto-approve"], { cwd: tfDir, timeoutMs: 600_000, allowFail: true });
   } catch (err) {
     failureError = err;
   } finally {
-    if (state.rgCreated) {
+    if (mode === "live" && tfApplyStarted) {
+      // Ordered Terraform destroy runs in finally even on partial apply or verification failure
+      runCmd("terraform", ["destroy", "-input=false", "-auto-approve"], { cwd: tfDir, timeoutMs: 600_000, allowFail: true });
+    }
+    if (mode === "live" && state.rgCreated) {
       teardownResult = blockingDeleteResourceGroup(rgName);
       state.rgDeletedConfirmed = teardownResult.confirmedDeleted;
     }

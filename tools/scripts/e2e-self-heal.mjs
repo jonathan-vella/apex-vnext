@@ -84,11 +84,33 @@ export function validateProtectedPaths(entries, { worktreeDir = null } = {}) {
   return { ok: violations.length === 0, violations };
 }
 
-export function scrubAzureEnv(baseEnv = process.env) {
+export function parseNameStatusZ(raw) {
+  const text = Buffer.isBuffer(raw) ? raw.toString("utf8") : String(raw ?? "");
+  if (!text) return [];
+  const tokens = text.split("\0");
+  const entries = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const status = tokens[i];
+    if (!status) continue;
+    const p1 = (tokens[++i] ?? "").replaceAll("\\", "/");
+    if (p1) entries.push({ status, path: p1 });
+    if (/^[RC]/.test(status)) {
+      const p2 = (tokens[++i] ?? "").replaceAll("\\", "/");
+      if (p2) entries.push({ status, path: p2 });
+    }
+  }
+  return entries;
+}
+
+export function scrubAzureEnv(baseEnv = process.env, { isolatedAzureConfigDir = null } = {}) {
   const clean = {};
   for (const [k, v] of Object.entries(baseEnv)) {
     if (/^(AZURE_|ARM_|AZD_|MSI_|IDENTITY_)/i.test(k)) continue;
     clean[k] = v;
+  }
+  if (isolatedAzureConfigDir) {
+    fs.mkdirSync(isolatedAzureConfigDir, { recursive: true });
+    clean.AZURE_CONFIG_DIR = isolatedAzureConfigDir;
   }
   return clean;
 }
@@ -153,11 +175,38 @@ function bootstrapWorktreeDeps(worktreeDir) {
   const py = pythonExecutable();
   runCmd(npm, ["ci"], { cwd: worktreeDir, timeoutMs: 300_000 });
   runCmd(npm, ["--prefix", "tools/mcp-servers/apex-mcp", "ci"], { cwd: worktreeDir, timeoutMs: 300_000 });
-  runCmd(py, ["-m", "pytest", "--version"], { cwd: worktreeDir, timeoutMs: 30_000 });
-  runCmd(py, ["-m", "pip", "install", "--quiet", "-e", "tools/apex-recall"], {
+
+  // Create a worktree-local Python venv so editable install NEVER mutates the caller's environment
+  const venvDir = path.join(worktreeDir, ".venv-e2e");
+  runCmd(py, ["-m", "venv", venvDir], { cwd: worktreeDir, timeoutMs: 120_000 });
+  const venvPython =
+    process.platform === "win32"
+      ? path.join(venvDir, "Scripts", "python.exe")
+      : path.join(venvDir, "bin", "python");
+  runCmd(venvPython, ["-m", "pip", "install", "--quiet", "pytest", "openpyxl", "matplotlib"], {
+    cwd: worktreeDir,
+    timeoutMs: 180_000,
+  });
+  runCmd(venvPython, ["-m", "pip", "install", "--quiet", "-e", "tools/apex-recall"], {
     cwd: worktreeDir,
     timeoutMs: 120_000,
   });
+  return venvPython;
+}
+
+function collectAllChangesAgainstCommit(worktreeDir, preAgentSha) {
+  const diffRes = spawnSync("git", ["diff", "--name-status", "-z", preAgentSha], {
+    cwd: worktreeDir,
+    windowsHide: true,
+  });
+  const statusRes = spawnSync("git", ["status", "--porcelain=v1", "-z"], {
+    cwd: worktreeDir,
+    windowsHide: true,
+  });
+  const committedAndWorking = parseNameStatusZ(diffRes.stdout);
+  const statusEntries = parsePorcelainZ(statusRes.stdout);
+  // Ignore the worktree-local Python venv directory
+  return [...committedAndWorking, ...statusEntries].filter((e) => !e.path.startsWith(".venv-e2e/"));
 }
 
 function writeDiagnosticBundle(diagDir, payload) {
@@ -216,7 +265,17 @@ export function runSelfHeal({
   const branchName = `autofix/e2e-${runId}`;
   preflightGitAndGh({ baseBranch, branchName, noPush });
 
+  // Seed worktree from the actual failing HEAD revision (fail fast if dirty so we never repair stale code)
+  const dirtyStatus = spawnSync("git", ["status", "--porcelain=v1", "-z"], { cwd: REPO_ROOT, windowsHide: true });
+  if (parsePorcelainZ(dirtyStatus.stdout).length > 0) {
+    throw new Error(
+      "Current checkout has uncommitted changes. Commit or stash them before running e2e:heal so the worktree matches the failing revision.",
+    );
+  }
+  const failingHeadSha = runCmd("git", ["rev-parse", "HEAD"], { cwd: REPO_ROOT }).stdout.trim();
+
   const worktreeDir = path.join(os.tmpdir(), "apex-e2e-heal", `wt-${runId}`);
+  const isolatedAzDir = path.join(diagDir, "isolated-azure-config");
   let worktreeCreated = false;
   let preserveWorktree = keepWorktree;
   let healed = false;
@@ -225,11 +284,14 @@ export function runSelfHeal({
   const attempts = [];
 
   try {
-    runCmd("git", ["worktree", "add", "-b", branchName, worktreeDir, baseBranch], { cwd: REPO_ROOT });
+    runCmd("git", ["worktree", "add", "-b", branchName, worktreeDir, failingHeadSha], { cwd: REPO_ROOT });
     worktreeCreated = true;
-    bootstrapWorktreeDeps(worktreeDir);
+    const venvPython = bootstrapWorktreeDeps(worktreeDir);
 
-    const safeEnv = scrubAzureEnv(process.env);
+    const safeEnv = {
+      ...scrubAzureEnv(process.env, { isolatedAzureConfigDir: isolatedAzDir }),
+      APEX_PYTHON: venvPython,
+    };
     const cappedAttempts = Math.min(Math.max(1, maxAttempts), 3);
 
     for (let attempt = 1; attempt <= cappedAttempts; attempt++) {
@@ -237,6 +299,7 @@ export function runSelfHeal({
         throw new Error(`Self-heal wall-clock budget (${timeoutMinutes}m) exceeded.`);
       }
 
+      const preAgentSha = runCmd("git", ["rev-parse", "HEAD"], { cwd: worktreeDir }).stdout.trim();
       const failedStep = (lastReport.steps || []).find((s) => !s.ok);
       const prompt = [
         `Fix the failing APEX vNext E2E check in ${worktreeDir}.`,
@@ -246,25 +309,26 @@ export function runSelfHeal({
         `Rules:`,
         `- Make a minimal, surgical root-cause fix.`,
         `- NEVER modify tools/tests/**, tools/apex-recall/tests/**, tools/schemas/**, tools/scripts/validate-plugins.mjs, or plugins/apex/com.github.copilot/agents/07-deploy.agent.md.`,
-        `- Do not run git push or any cloud/Azure write commands.`,
+        `- Do not run git commit, git push, or any cloud/Azure write commands.`,
       ].join("\n\n");
 
-      runCmd("copilot", ["-p", prompt, "--allow-all-tools"], {
-        cwd: worktreeDir,
-        env: safeEnv,
-        timeoutMs: Math.max(60_000, Math.min(600_000, deadline - Date.now())),
-        allowFail: true,
-      });
+      runCmd(
+        "copilot",
+        ["-p", prompt, "--allow-tool", "read", "--allow-tool", "edit", "--allow-tool", "write", "--allow-tool", "search"],
+        {
+          cwd: worktreeDir,
+          env: safeEnv,
+          timeoutMs: Math.max(60_000, Math.min(600_000, deadline - Date.now())),
+          allowFail: true,
+        },
+      );
 
-      const statusRes = spawnSync("git", ["status", "--porcelain=v1", "-z"], {
-        cwd: worktreeDir,
-        windowsHide: true,
-      });
-      const changedEntries = parsePorcelainZ(statusRes.stdout);
+      // Inspect BOTH committed diff against immutable preAgentSha AND working-tree/untracked changes
+      const changedEntries = collectAllChangesAgainstCommit(worktreeDir, preAgentSha);
       const protectedCheck = validateProtectedPaths(changedEntries, { worktreeDir });
       if (!protectedCheck.ok) {
-        runCmd("git", ["reset", "--hard", "HEAD"], { cwd: worktreeDir });
-        runCmd("git", ["clean", "-fd"], { cwd: worktreeDir });
+        runCmd("git", ["reset", "--hard", preAgentSha], { cwd: worktreeDir });
+        runCmd("git", ["clean", "-fd", "-e", ".venv-e2e"], { cwd: worktreeDir });
         attempts.push({
           attempt,
           ok: false,
@@ -279,8 +343,10 @@ export function runSelfHeal({
         continue;
       }
 
+      // Forward restricted safeEnv (with isolated AZURE_CONFIG_DIR & venv APEX_PYTHON) into verification
       lastReport = runCheckE2e({
         cwd: worktreeDir,
+        env: safeEnv,
         bicepPreview,
         reportPath: path.join(diagDir, `attempt-${attempt}-report.json`),
       });
@@ -290,19 +356,45 @@ export function runSelfHeal({
         healed = true;
         break;
       }
+
+      // Reclassify after verification; stop immediately if the new failure is not code_or_prompt
+      const nextEligibility = classifyHealEligibility(lastReport);
+      if (!nextEligibility.eligible) {
+        attempts.push({
+          attempt,
+          ok: false,
+          reason: `reclassified-${nextEligibility.failureClass}`,
+        });
+        break;
+      }
     }
 
     if (healed) {
-      runCmd("git", ["add", "-A"], { cwd: worktreeDir });
-      runCmd(
-        "git",
-        [
-          "commit",
-          "-m",
-          `fix(e2e): auto-heal ${initialReport.failedStepId || "check-e2e"} failure\n\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`,
-        ],
-        { cwd: worktreeDir },
-      );
+      // Final fail-closed protected-path recheck against failingHeadSha right before commit/push
+      const finalChanges = collectAllChangesAgainstCommit(worktreeDir, failingHeadSha);
+      const finalProtectedCheck = validateProtectedPaths(finalChanges, { worktreeDir });
+      if (!finalProtectedCheck.ok) {
+        throw new Error(
+          `Final protected-path gate blocked commit: ${finalProtectedCheck.violations.map((v) => v.path).join(", ")}`,
+        );
+      }
+
+      // Stage only repo files (exclude worktree-local .venv-e2e)
+      const untrackedOrModified = parsePorcelainZ(
+        spawnSync("git", ["status", "--porcelain=v1", "-z"], { cwd: worktreeDir, windowsHide: true }).stdout,
+      ).filter((e) => !e.path.startsWith(".venv-e2e/"));
+      if (untrackedOrModified.length > 0) {
+        runCmd("git", ["add", "--", ...untrackedOrModified.map((e) => e.path)], { cwd: worktreeDir });
+        runCmd(
+          "git",
+          [
+            "commit",
+            "-m",
+            `fix(e2e): auto-heal ${initialReport.failedStepId || "check-e2e"} failure\n\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`,
+          ],
+          { cwd: worktreeDir },
+        );
+      }
 
       if (!noPush) {
         const pushRes = runCmd("git", ["push", "-u", "origin", branchName], {

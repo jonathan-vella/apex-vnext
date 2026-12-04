@@ -44,6 +44,14 @@ export function classifyCheckFailure(stepId, combinedOutput) {
   ) {
     return "azure_env";
   }
+  // Execution, environment, missing-tool, or timeout failures are not code bugs to auto-patch.
+  if (
+    /\b(ENOENT|ETIMEDOUT|EPERM|EACCES|No module named|command not found|is not recognized as|not installed on PATH)\b/i.test(
+      text,
+    )
+  ) {
+    return "non_healable";
+  }
   if (
     stepId === "bicep-preview" &&
     /\b(USER_INPUT_REQUIRED|timeout waiting for copilot|empty model response|rate limit)\b/i.test(text)
@@ -51,8 +59,7 @@ export function classifyCheckFailure(stepId, combinedOutput) {
     return "non_healable";
   }
   if (
-    ["test-all", "recall-pytest", "e2e-harness-unit"].includes(stepId) ||
-    /\b(AssertionError|ERR_ASSERTION|ERR_MODULE_NOT_FOUND|SyntaxError|TypeError|TS\d{4}|BCP\d{3}|Schema validation failed|validate_handoff|H2 order)\b/.test(
+    /\b(AssertionError|ERR_ASSERTION|ERR_MODULE_NOT_FOUND|SyntaxError|TypeError|ReferenceError|TS\d{4}|BCP\d{3}|Schema validation failed|validate_handoff|H2 order|validate:plugins|not ok \d+|FAILED\s+tools\/)\b/.test(
       text,
     )
   ) {
@@ -61,11 +68,12 @@ export function classifyCheckFailure(stepId, combinedOutput) {
   return "non_healable";
 }
 
-function runStep({ id, label, cmd, args, cwd, timeoutMs = 600_000 }) {
+function runStep({ id, label, cmd, args, cwd, env = process.env, timeoutMs = 600_000 }) {
   const startedAt = new Date().toISOString();
   const t0 = Date.now();
   const res = spawnSync(cmd, args, {
     cwd,
+    env,
     encoding: "utf8",
     shell: process.platform === "win32" && cmd.endsWith(".cmd"),
     windowsHide: true,
@@ -90,12 +98,13 @@ function runStep({ id, label, cmd, args, cwd, timeoutMs = 600_000 }) {
 
 export function runCheckE2e({
   cwd = REPO_ROOT,
+  env = process.env,
   bicepPreview = false,
   skipSmoke = false,
   reportPath = null,
 } = {}) {
   const npm = npmExecutable();
-  const py = pythonExecutable();
+  const py = env.APEX_PYTHON || pythonExecutable();
   const steps = [];
 
   if (skipSmoke) {
@@ -145,7 +154,7 @@ export function runCheckE2e({
   let failedStep = null;
 
   for (const step of steps) {
-    const result = runStep({ ...step, cwd });
+    const result = runStep({ ...step, cwd, env });
     results.push(result);
     if (!result.ok) {
       failedStep = result;

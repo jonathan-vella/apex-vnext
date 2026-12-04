@@ -281,11 +281,115 @@ export function assertControlPlaneVerification({
       errors.push(`Private DNS VNet link ${link.name || link.id} provisioningState=${link?.provisioningState}`);
     }
   }
-  if (privateDnsARecords.length < 2) {
-    errors.push(`Expected at least 2 Private DNS A-records, found ${privateDnsARecords.length}`);
+
+  const requiredZones = ["privatelink.blob.core.windows.net", "privatelink.azurewebsites.net"];
+  const zoneNamesPresent = new Set(privateDnsZones.map((z) => String(z?.name ?? "").toLowerCase()));
+  for (const reqZone of requiredZones) {
+    if (!zoneNamesPresent.has(reqZone)) {
+      errors.push(`Missing required Private DNS Zone: ${reqZone}`);
+    }
+    const zoneRecords = privateDnsARecords.filter(
+      (r) => String(r?.zone ?? "").toLowerCase() === reqZone && Array.isArray(r?.ipv4Addresses) && r.ipv4Addresses.length > 0,
+    );
+    if (zoneRecords.length === 0) {
+      errors.push(`Private DNS Zone "${reqZone}" has no A-records with IPv4 addresses`);
+    }
   }
 
   return { ok: errors.length === 0, errors };
+}
+
+export function assertL3PolicyPrecheck(assignments, { region = DEFAULT_REGION } = {}) {
+  if (!Array.isArray(assignments)) {
+    return {
+      deploy_gate: "BLOCK",
+      status: "FAILED",
+      blocking: ["L3 policy precheck evidence missing (expected array of policy assignments)."],
+    };
+  }
+  const blocking = [];
+  for (const a of assignments) {
+    const mode = String(a?.enforcementMode ?? "Default").toLowerCase();
+    if (mode === "donotenforce") continue;
+    const params = a?.parameters || {};
+    const effect = String(params?.effect?.value ?? a?.metadata?.effect ?? "").toLowerCase();
+    if (effect !== "deny") continue;
+
+    // Check explicit allowedLocations deny policies against target region
+    const allowedLocations = params?.listOfAllowedLocations?.value ?? params?.allowedLocations?.value;
+    if (Array.isArray(allowedLocations) && allowedLocations.length > 0) {
+      const normalized = allowedLocations.map((loc) => String(loc).toLowerCase().replaceAll(" ", ""));
+      if (!normalized.includes(String(region).toLowerCase().replaceAll(" ", ""))) {
+        blocking.push(
+          `Active Deny policy "${a.displayName || a.name}" disallows region "${region}" (allowed: ${allowedLocations.join(", ")})`,
+        );
+      }
+    }
+  }
+  return {
+    deploy_gate: blocking.length === 0 ? "PROCEED" : "BLOCK",
+    status: blocking.length === 0 ? "CLEAN" : "BLOCKED",
+    blocking,
+  };
+}
+
+export function isLockStale(lockFile, { maxAgeMs = 2 * 60 * 60 * 1000 } = {}) {
+  if (!fs.existsSync(lockFile)) return true;
+  try {
+    const raw = fs.readFileSync(lockFile, "utf8").trim();
+    let pid = null;
+    let startedAt = null;
+    try {
+      const parsed = JSON.parse(raw);
+      pid = Number(parsed?.pid);
+      startedAt = Date.parse(parsed?.startedAt ?? "");
+    } catch {
+      const lines = raw.split(/\r?\n/);
+      pid = Number(lines[0]);
+      startedAt = Date.parse(lines[1] ?? "");
+    }
+    if (Number.isFinite(startedAt) && Date.now() - startedAt > maxAgeMs) return true;
+    if (Number.isInteger(pid) && pid > 0) {
+      try {
+        process.kill(pid, 0);
+        return false; // Process is still alive
+      } catch (err) {
+        if (err?.code === "ESRCH") return true; // Process does not exist
+        return false; // EPERM means process exists under another user
+      }
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export function acquireRunLock(lockFile) {
+  fs.mkdirSync(path.dirname(lockFile), { recursive: true });
+  const payload = `${JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() })}\n`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = fs.openSync(lockFile, "wx");
+      try {
+        fs.writeFileSync(fd, payload, "utf8");
+      } finally {
+        fs.closeSync(fd);
+      }
+      return true;
+    } catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+      if (attempt === 0 && isLockStale(lockFile)) {
+        try {
+          fs.unlinkSync(lockFile);
+        } catch {
+          // race with another process
+        }
+        continue;
+      }
+      throw new Error(`Run lock is already held by an active process: ${lockFile}`);
+    }
+  }
+  throw new Error(`Unable to acquire exclusive run lock: ${lockFile}`);
 }
 
 function runCmd(cmd, args, { cwd = REPO_ROOT, env = process.env, timeoutMs = 300_000, allowFail = false } = {}) {
@@ -736,7 +840,7 @@ function sweepStaleResourceGroups() {
     }
     const runId = name.replace(/^rg-apex-e2e-/, "");
     const lockFile = path.join(STATE_ROOT, `run-${runId}`, "active.lock");
-    if (fs.existsSync(lockFile)) {
+    if (fs.existsSync(lockFile) && !isLockStale(lockFile)) {
       skipped.push({ name, reason: "active-lockfile" });
       continue;
     }
@@ -791,7 +895,7 @@ export async function runBicepCanary({
     throw new Error("Built plugin missing apex.agent.md");
   }
 
-  // 3. Persistent run state & lockfile
+  // 3. Exclusive lock BEFORE reading/mutating run state
   const runId = resumeRunId || `${Date.now().toString(36)}-${randomBytes(3).toString("hex")}`;
   const runDir = path.join(STATE_ROOT, `run-${runId}`);
   const stateFile = path.join(runDir, `run-${runId}.json`);
@@ -800,51 +904,81 @@ export async function runBicepCanary({
   const rgName = `rg-apex-e2e-${runId}`;
   const suffix = runId.replace(/[^a-z0-9]/gi, "").toLowerCase().slice(-10);
 
+  const ownedLock = acquireRunLock(lockFile);
+
   let state;
-  if (resumeRunId && fs.existsSync(stateFile)) {
-    state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
-  } else {
-    fs.mkdirSync(workspace, { recursive: true });
-    state = {
-      schemaVersion: "apex-bicep-canary-v1",
-      runId,
-      mode,
-      region,
-      subscriptionId: APPROVED_SANDBOX_SUBSCRIPTION_ID,
-      tenantId: APPROVED_SANDBOX_TENANT_ID,
-      resourceGroup: rgName,
-      workspace,
-      liveDeploysUsed: 0,
-      rgCreated: false,
-      rgDeletedConfirmed: false,
-      previewHash: null,
-      steps: {},
-      startedAt: new Date().toISOString(),
-    };
-    saveRunState(stateFile, state);
-  }
-
-  fs.writeFileSync(lockFile, `${process.pid}\n${new Date().toISOString()}\n`, "utf8");
-
   let deploySucceeded = false;
+  let rgCreatedInThisRun = false;
   let teardownResult = null;
   let failureError = null;
 
   try {
+    if (resumeRunId && fs.existsSync(stateFile)) {
+      state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    } else {
+      fs.mkdirSync(workspace, { recursive: true });
+      state = {
+        schemaVersion: "apex-bicep-canary-v1",
+        runId,
+        mode,
+        region,
+        subscriptionId: APPROVED_SANDBOX_SUBSCRIPTION_ID,
+        tenantId: APPROVED_SANDBOX_TENANT_ID,
+        resourceGroup: rgName,
+        workspace,
+        liveDeploysUsed: 0,
+        rgCreated: false,
+        rgDeletedConfirmed: false,
+        previewHash: null,
+        steps: {},
+        startedAt: new Date().toISOString(),
+      };
+      saveRunState(stateFile, state);
+    }
+
     // 4. Generate & statically validate canary Bicep + APEX session artifacts
     const projectDir = path.join(workspace, "agent-output", CANARY_PROJECT_NAME);
     const bicepDir = path.join(workspace, "infra", "bicep", CANARY_PROJECT_NAME);
     fs.mkdirSync(path.join(projectDir, "_meta"), { recursive: true });
 
     let mainPath;
-    let mainBicep;
     if (agentDriven) {
-      const prompt = buildAgentDrivenPrompt({ projectName: CANARY_PROJECT_NAME, region, rgName });
-      const agentRes = runCmd("copilot", ["-p", prompt, "--allow-all-tools"], {
+      // Install built plugin into isolated COPILOT_HOME and isolate Azure credentials
+      const isolatedHome = path.join(runDir, "isolated-copilot-home");
+      const isolatedAzDir = path.join(runDir, "isolated-azure-config");
+      fs.mkdirSync(isolatedHome, { recursive: true });
+      fs.mkdirSync(isolatedAzDir, { recursive: true });
+      const agentEnv = {};
+      for (const [k, v] of Object.entries(process.env)) {
+        if (/^(AZURE_|ARM_|AZD_|MSI_|IDENTITY_)/i.test(k)) continue;
+        agentEnv[k] = v;
+      }
+      agentEnv.COPILOT_HOME = isolatedHome;
+      agentEnv.COPILOT_AUTO_UPDATE = "false";
+      agentEnv.AZURE_CONFIG_DIR = isolatedAzDir;
+
+      runCmd("copilot", ["plugin", "marketplace", "add", fs.realpathSync(BUILT_PLUGINS_DIR)], {
         cwd: workspace,
-        timeoutMs: 900_000,
-        allowFail: true,
+        env: agentEnv,
+        timeoutMs: 120_000,
       });
+      runCmd("copilot", ["plugin", "install", "apex@apex-plugins"], {
+        cwd: workspace,
+        env: agentEnv,
+        timeoutMs: 120_000,
+      });
+
+      const prompt = buildAgentDrivenPrompt({ projectName: CANARY_PROJECT_NAME, region, rgName });
+      const agentRes = runCmd(
+        "copilot",
+        ["-p", prompt, "--allow-tool", "read", "--allow-tool", "edit", "--allow-tool", "write", "--allow-tool", "search"],
+        {
+          cwd: workspace,
+          env: agentEnv,
+          timeoutMs: 900_000,
+          allowFail: true,
+        },
+      );
       if (/USER_INPUT_REQUIRED/i.test(`${agentRes.stdout}\n${agentRes.stderr}`)) {
         throw new Error("Agent-driven canary blocked on USER_INPUT_REQUIRED.");
       }
@@ -855,16 +989,11 @@ export async function runBicepCanary({
       if (!fs.existsSync(mainPath)) {
         throw new Error(`Agent-driven canary did not produce ${mainPath}`);
       }
-      mainBicep = fs.readFileSync(mainPath, "utf8");
     } else {
-      ({ mainPath, mainBicep } = generateCanaryBicepFiles(bicepDir, { region, suffix }));
-    }
-    const staticCheck = assertCanaryBicepConstraints(mainBicep);
-    if (!staticCheck.ok) {
-      throw new Error(`Canary Bicep static constraints failed: ${staticCheck.errors.join("; ")}`);
+      ({ mainPath } = generateCanaryBicepFiles(bicepDir, { region, suffix }));
     }
 
-    // Compile Bicep -> ARM JSON to verify zero BCP errors
+    // Compile Bicep -> ARM JSON first so modular entrypoints are fully expanded before assertions
     const compiledArmPath = path.join(bicepDir, "main.json");
     runCmd(azBin(), ["bicep", "build", "--file", mainPath, "--outfile", compiledArmPath], {
       cwd: workspace,
@@ -876,17 +1005,26 @@ export async function runBicepCanary({
       throw new Error(`Compiled ARM template failed canary constraints: ${armCheck.errors.join("; ")}`);
     }
 
-    const handoff = {
-      schema_version: "1.0",
-      project: CANARY_PROJECT_NAME,
-      iac_tool: "Bicep",
-      subscription_id: APPROVED_SANDBOX_SUBSCRIPTION_ID,
-      region,
-      resource_group: rgName,
-      entrypoint: mainPath,
-      template_sha256: sha256Text(compiledArmText),
-    };
-    fs.writeFileSync(path.join(projectDir, "05-iac-handoff.json"), `${JSON.stringify(handoff, null, 2)}\n`, "utf8");
+    const handoffPath = path.join(projectDir, "05-iac-handoff.json");
+    let handoff;
+    if (agentDriven) {
+      if (!fs.existsSync(handoffPath)) {
+        throw new Error(`Agent-driven canary did not produce ${handoffPath}`);
+      }
+      handoff = JSON.parse(fs.readFileSync(handoffPath, "utf8"));
+    } else {
+      handoff = {
+        schema_version: "1.0",
+        project: CANARY_PROJECT_NAME,
+        iac_tool: "Bicep",
+        subscription_id: APPROVED_SANDBOX_SUBSCRIPTION_ID,
+        region,
+        resource_group: rgName,
+        entrypoint: { path: mainPath },
+        template_sha256: sha256Text(compiledArmText),
+      };
+      fs.writeFileSync(handoffPath, `${JSON.stringify(handoff, null, 2)}\n`, "utf8");
+    }
 
     const driverInfo = resolveDeployDriver({
       projectDir: bicepDir,
@@ -899,7 +1037,7 @@ export async function runBicepCanary({
     });
 
     state.steps.codegen = { ok: true, mainPath, compiledArmPath, driver: driverInfo.driver };
-    state.previewHash = sha256Text(JSON.stringify({ handoff, compiledArmSha: handoff.template_sha256 }));
+    state.previewHash = sha256Text(JSON.stringify({ handoff, compiledArmSha: sha256Text(compiledArmText) }));
     saveRunState(stateFile, state);
 
     // 5. Preview mode stops here (zero cloud writes)
@@ -919,9 +1057,18 @@ export async function runBicepCanary({
       };
     }
 
-    // 6. Live mode: enforce budget = 1, persist RG before creation, create RG, what-if, deploy, verify
+    // 6. Live mode: enforce L3 policy precheck & budget = 1 BEFORE first cloud write
+    const assignments = azJson(["policy", "assignment", "list"]) || [];
+    const l3Check = assertL3PolicyPrecheck(assignments, { region });
+    state.steps.l3PolicyPrecheck = l3Check;
+    saveRunState(stateFile, state);
+    if (l3Check.deploy_gate !== "PROCEED") {
+      throw new Error(`L3 policy precheck BLOCKED deployment: ${l3Check.blocking.join("; ")}`);
+    }
+
     assertLiveDeployBudget(state);
     state.rgCreated = true;
+    rgCreatedInThisRun = true;
     state.liveDeploysUsed += 1;
     saveRunState(stateFile, state);
 
@@ -973,34 +1120,55 @@ export async function runBicepCanary({
     state.steps.preview = { ok: true, totalChanges: whatIfCheck.totalChanges };
     saveRunState(stateFile, state);
 
-    // Execute scoped Bicep deployment
-    const deployRes = runCmd(
-      azBin(),
-      [
-        "deployment",
-        "group",
-        "create",
-        "--subscription",
-        APPROVED_SANDBOX_SUBSCRIPTION_ID,
-        "--resource-group",
-        rgName,
-        "--name",
-        `apex-canary-${suffix}`,
-        "--template-file",
-        mainPath,
-        "-o",
-        "json",
-      ],
-      { cwd: workspace, timeoutMs: 600_000 },
-    );
-    const deployOutput = JSON.parse(deployRes.stdout);
-    const outputs = deployOutput?.properties?.outputs || {};
-    const storageName = outputs?.storageAccountName?.value;
-    const webAppName = outputs?.webAppName?.value;
-    const aspName = outputs?.appServicePlanName?.value;
+    // Execute scoped Bicep deployment through the resolved driver
+    let outputs = {};
+    if (driverInfo.driver === "azd") {
+      runCmd("azd", ["provision", "--no-prompt"], {
+        cwd: bicepDir,
+        env: {
+          ...process.env,
+          AZURE_SUBSCRIPTION_ID: APPROVED_SANDBOX_SUBSCRIPTION_ID,
+          AZURE_LOCATION: region,
+          AZURE_RESOURCE_GROUP: rgName,
+        },
+        timeoutMs: 600_000,
+      });
+    } else {
+      const deployRes = runCmd(
+        azBin(),
+        [
+          "deployment",
+          "group",
+          "create",
+          "--subscription",
+          APPROVED_SANDBOX_SUBSCRIPTION_ID,
+          "--resource-group",
+          rgName,
+          "--name",
+          `apex-canary-${suffix}`,
+          "--template-file",
+          mainPath,
+          "-o",
+          "json",
+        ],
+        { cwd: workspace, timeoutMs: 600_000 },
+      );
+      const deployOutput = JSON.parse(deployRes.stdout);
+      outputs = deployOutput?.properties?.outputs || {};
+    }
 
-    // Live control-plane verification
+    // Live control-plane verification (retaining zone identity per Private DNS A-record)
     const resources = azJson(["resource", "list", "-g", rgName]) || [];
+    const storageName =
+      outputs?.storageAccountName?.value ||
+      resources.find((r) => String(r?.type ?? "").toLowerCase() === "microsoft.storage/storageaccounts")?.name;
+    const webAppName =
+      outputs?.webAppName?.value ||
+      resources.find((r) => String(r?.type ?? "").toLowerCase() === "microsoft.web/sites")?.name;
+    const aspName =
+      outputs?.appServicePlanName?.value ||
+      resources.find((r) => String(r?.type ?? "").toLowerCase() === "microsoft.web/serverfarms")?.name;
+
     const storageAccount = storageName ? azJson(["storage", "account", "show", "-g", rgName, "-n", storageName]) : null;
     const webApp = webAppName ? azJson(["webapp", "show", "-g", rgName, "-n", webAppName]) : null;
     const appServicePlan = aspName ? azJson(["appservice", "plan", "show", "-g", rgName, "-n", aspName]) : null;
@@ -1012,7 +1180,13 @@ export async function runBicepCanary({
       const links = azJson(["network", "private-dns", "link", "vnet", "list", "-g", rgName, "-z", zone.name]) || [];
       privateDnsVnetLinks.push(...links);
       const records = azJson(["network", "private-dns", "record-set", "a", "list", "-g", rgName, "-z", zone.name]) || [];
-      privateDnsARecords.push(...records);
+      for (const rec of records) {
+        privateDnsARecords.push({
+          zone: zone.name,
+          name: rec.name,
+          ipv4Addresses: (rec.aRecords || []).map((a) => a.ipv4Address).filter(Boolean),
+        });
+      }
     }
 
     const verify = assertControlPlaneVerification({
@@ -1050,18 +1224,20 @@ export async function runBicepCanary({
     state.error = err.message;
     saveRunState(stateFile, state);
   } finally {
-    if (state.rgCreated) {
+    if (mode === "live" && rgCreatedInThisRun) {
       teardownResult = blockingDeleteResourceGroup(rgName);
       state.rgDeletedConfirmed = teardownResult.confirmedDeleted;
       state.teardown = teardownResult;
       saveRunState(stateFile, state);
     }
-    try {
-      if (fs.existsSync(lockFile)) fs.unlinkSync(lockFile);
-    } catch {
-      // ignore lock removal errors
+    if (ownedLock) {
+      try {
+        if (fs.existsSync(lockFile)) fs.unlinkSync(lockFile);
+      } catch {
+        // ignore lock removal errors
+      }
     }
-    if (!failureError && (!state.rgCreated || teardownResult?.confirmedDeleted) && !keepWorkspace) {
+    if (!failureError && (!rgCreatedInThisRun || teardownResult?.confirmedDeleted) && !keepWorkspace) {
       try {
         fs.rmSync(runDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
       } catch {
