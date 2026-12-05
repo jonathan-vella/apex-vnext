@@ -170,6 +170,7 @@ export function buildPlugins({ outputDir = DEFAULT_OUT, skipMcpBuild = false } =
     "summarize-deployment-preview.mjs",
     "validate-policy-precheck.mjs",
     "pretool-guard.mjs",
+    "apex-onboard.mjs",
   ];
   fs.mkdirSync(path.join(pluginOut, "server/scripts"), { recursive: true });
   for (const scriptName of bundledCliScripts) {
@@ -182,6 +183,11 @@ export function buildPlugins({ outputDir = DEFAULT_OUT, skipMcpBuild = false } =
       outfile: path.join(pluginOut, "server/scripts", scriptName),
     });
   }
+  // Also expose standalone onboarding CLI at marketplace root scripts/apex-onboard.mjs
+  copyFileNormalized(
+    path.join(pluginOut, "server/scripts/apex-onboard.mjs"),
+    path.join(outRoot, "scripts/apex-onboard.mjs"),
+  );
 
   copyFileNormalized(
     path.join(PLUGIN_SRC, "skills/apex-workflow-engine/templates/workflow-graph.json"),
