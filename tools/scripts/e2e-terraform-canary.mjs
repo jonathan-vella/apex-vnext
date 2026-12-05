@@ -35,6 +35,7 @@ import {
   assertControlPlaneVerification,
   assertLiveDeployBudget,
 } from "./e2e-bicep-canary.mjs";
+import { validateIacHandoffs } from "./validate-iac-handoff.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const BUILT_PLUGINS_DIR = path.join(REPO_ROOT, "dist", "plugins");
@@ -92,7 +93,7 @@ export function buildTerraformAgentDrivenPrompt({
     `- Strictly non-zonal everywhere (no zones lists, \`zone_balancing_enabled = false\`).`,
     `- If any specialist subagent lacks direct rubber-duck access, dispatch rubber-duck from the parent APEX orchestrator and record reviews via apex_review.`,
     `- Produce agent-output/${projectName}/_meta/00-session-state.json, agent-output/${projectName}/01-requirements.md, agent-output/${projectName}/02-architecture-assessment.md, agent-output/${projectName}/04-implementation-plan.md, infra/terraform/${projectName}/main.tf, and agent-output/${projectName}/05-iac-handoff.json.`,
-    `- Ensure agent-output/${projectName}/05-iac-handoff.json includes iac_tool="Terraform", subscription_id="${APPROVED_SANDBOX_SUBSCRIPTION_ID}", region="${region}", resource_group="${rgName}", and entrypoint="infra/terraform/${projectName}/main.tf".`,
+    `- Ensure agent-output/${projectName}/05-iac-handoff.json conforms strictly to tools/schemas/iac-handoff.schema.json (schema_version="iac-handoff-v1", project="${projectName}", iac_tool="Terraform", entrypoint={"path":"infra/terraform/${projectName}","kind":"terraform-root"}, tree_hash, validation_summary, governance_attestation, required_inputs; no extra top-level properties).`,
     `- Do NOT execute live Azure deployment writes (stop after Step 5 CodeGen and validation).`,
   ].join("\n");
 }
@@ -394,46 +395,73 @@ function listFilesRelative(dir, rootDir = dir) {
   return results.sort();
 }
 
-function collectTerraformSources(tfDir) {
-  if (!fs.existsSync(tfDir)) return [];
-  const sources = [];
-  const walk = (dir) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (entry.name === ".terraform") continue;
+function readTopLevelTfFiles(dir, baseDir) {
+  if (!fs.existsSync(dir)) return [];
+  const results = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isFile() && entry.name.endsWith(".tf")) {
       const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(full);
-      } else if (entry.name.endsWith(".tf")) {
-        sources.push({ path: path.relative(tfDir, full).replaceAll("\\", "/"), content: fs.readFileSync(full, "utf8") });
+      results.push({
+        path: path.relative(baseDir, full).replaceAll("\\", "/"),
+        content: fs.readFileSync(full, "utf8"),
+      });
+    }
+  }
+  return results;
+}
+
+export function assertLocalBackendOnly(tfDir) {
+  const rootSources = readTopLevelTfFiles(tfDir, tfDir);
+  const text = rootSources.map((s) => s.content).join("\n");
+  if (/backend\s+"azurerm"/i.test(text)) {
+    throw new Error('Remote Azure Storage backend ("azurerm") is forbidden; canary must use local Terraform state.');
+  }
+  if (!/backend\s+"local"/i.test(text)) {
+    throw new Error('Missing explicit local Terraform state configuration (`backend "local"`).');
+  }
+}
+
+export function collectActiveTerraformModuleSources(tfDir) {
+  if (!fs.existsSync(tfDir)) return [];
+  const modulesManifest = path.join(tfDir, ".terraform", "modules", "modules.json");
+  const activeDirs = new Set([path.resolve(tfDir)]);
+
+  if (fs.existsSync(modulesManifest)) {
+    const manifest = JSON.parse(fs.readFileSync(modulesManifest, "utf8"));
+    const modules = Array.isArray(manifest?.Modules) ? manifest.Modules : [];
+    for (const mod of modules) {
+      if (typeof mod?.Dir === "string" && mod.Dir.trim() !== "") {
+        activeDirs.add(path.resolve(tfDir, mod.Dir));
       }
     }
-  };
-  walk(tfDir);
+  }
+
+  const sources = [];
+  const seenFiles = new Set();
+  for (const dir of activeDirs) {
+    for (const src of readTopLevelTfFiles(dir, tfDir)) {
+      if (seenFiles.has(src.path)) continue;
+      seenFiles.add(src.path);
+      sources.push(src);
+    }
+  }
   return sources.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-function validateTerraformHandoff(
-  handoff,
-  { expectedSubscription = APPROVED_SANDBOX_SUBSCRIPTION_ID, expectedRegion = DEFAULT_REGION, expectedRg = null } = {},
-) {
-  const iacTool = String(handoff?.iac_tool ?? handoff?.iacTool ?? "").toLowerCase();
-  if (iacTool !== "terraform") {
-    throw new Error(`Handoff iac_tool "${iacTool || "<missing>"}" is not Terraform.`);
+export function validateTerraformHandoff(workspace, handoffPath) {
+  if (!fs.existsSync(handoffPath)) {
+    throw new Error(`Agent-driven Terraform canary did not produce ${handoffPath}`);
   }
-  if (
-    handoff?.subscription_id &&
-    String(handoff.subscription_id).toLowerCase() !== expectedSubscription.toLowerCase()
-  ) {
-    throw new Error(
-      `Handoff subscription_id "${handoff.subscription_id}" mismatches approved sandbox ${expectedSubscription}.`,
-    );
+  const relPattern = path.relative(workspace, handoffPath).replaceAll("\\", "/");
+  const validation = validateIacHandoffs({ root: workspace, patterns: [relPattern] });
+  if (!validation.ok) {
+    throw new Error(`Terraform handoff failed iac-handoff-v1 validation (${validation.errors} error(s))`);
   }
-  if (handoff?.region && String(handoff.region).toLowerCase() !== expectedRegion.toLowerCase()) {
-    throw new Error(`Handoff region "${handoff.region}" mismatches expected region "${expectedRegion}".`);
+  const handoff = JSON.parse(fs.readFileSync(handoffPath, "utf8"));
+  if (String(handoff?.iac_tool ?? "").toLowerCase() !== "terraform") {
+    throw new Error(`Handoff iac_tool "${handoff?.iac_tool || "<missing>"}" is not Terraform.`);
   }
-  if (expectedRg && handoff?.resource_group && handoff.resource_group !== expectedRg) {
-    throw new Error(`Handoff resource_group "${handoff.resource_group}" mismatches target RG "${expectedRg}".`);
-  }
+  return handoff;
 }
 
 function saveRunState(stateFile, state) {
@@ -510,6 +538,11 @@ export async function runTerraformCanary({
   }
   if (mode === "live" && !sandboxAutoApprove) {
     throw new Error("Live mode requires explicit --sandbox-auto-approve authorization.");
+  }
+  if (mode === "live" && agentDriven) {
+    throw new Error(
+      "Agent-driven Terraform canary is preview-only; --agent-driven --mode live is blocked until effective provider/resource scope enforcement is implemented.",
+    );
   }
 
   // 1. Immutable sandbox allowlist fuse
@@ -658,30 +691,27 @@ export async function runTerraformCanary({
       }));
     }
 
-    const tfSources = collectTerraformSources(tfDir);
+    // Pre-init safety check: never allow terraform init to touch a remote azurerm backend
+    assertLocalBackendOnly(tfDir);
+
+    const handoffPath = path.join(projectDir, "05-iac-handoff.json");
+    if (agentDriven) {
+      validateTerraformHandoff(workspace, handoffPath);
+    }
+
+    runCmd("terraform", ["init", "-input=false"], { cwd: tfDir, timeoutMs: 180_000 });
+    runCmd("terraform", ["validate"], { cwd: tfDir, timeoutMs: 60_000 });
+
+    // Collect only the active module graph from .terraform/modules/modules.json (including
+    // downloaded registry/AVM modules and excluding unreferenced directories such as examples/)
+    const tfSources = collectActiveTerraformModuleSources(tfDir);
     if (tfSources.length === 0) {
-      throw new Error(`No .tf files found in ${tfDir}`);
+      throw new Error(`No active .tf files found in ${tfDir}`);
     }
     const staticCheck = assertCanaryTerraformConstraints(tfSources);
     if (!staticCheck.ok) {
       throw new Error(`Canary Terraform static constraints failed: ${staticCheck.errors.join("; ")}`);
     }
-
-    const handoffPath = path.join(projectDir, "05-iac-handoff.json");
-    if (agentDriven) {
-      if (!fs.existsSync(handoffPath)) {
-        throw new Error(`Agent-driven Terraform canary did not produce ${handoffPath}`);
-      }
-      const handoff = JSON.parse(fs.readFileSync(handoffPath, "utf8"));
-      validateTerraformHandoff(handoff, {
-        expectedSubscription: APPROVED_SANDBOX_SUBSCRIPTION_ID,
-        expectedRegion: region,
-        expectedRg: rgName,
-      });
-    }
-
-    runCmd("terraform", ["init", "-input=false"], { cwd: tfDir, timeoutMs: 180_000 });
-    runCmd("terraform", ["validate"], { cwd: tfDir, timeoutMs: 60_000 });
 
     const combinedTf = tfSources.map((s) => `# ${s.path}\n${s.content}`).join("\n");
     const previewHash = createHash("sha256").update(combinedTf).digest("hex");
@@ -709,6 +739,7 @@ export async function runTerraformCanary({
     assertLiveDeployBudget(state);
     state.rgCreated = true;
     state.liveDeploysUsed += 1;
+    saveRunState(stateFile, state);
 
     const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
     const owner = os.userInfo().username || "apex-e2e";
@@ -738,9 +769,13 @@ export async function runTerraformCanary({
     if (!planCheck.ok) {
       throw new Error(`Terraform plan has destructive actions: ${planCheck.destructiveAddresses.join(", ")}`);
     }
+    state.steps.plan = { ok: true, totalChanges: planCheck.totalChanges };
+    saveRunState(stateFile, state);
 
     tfApplyStarted = true;
     runCmd("terraform", ["apply", "-input=false", "-auto-approve", planFile], { cwd: tfDir, timeoutMs: 600_000 });
+    state.steps.apply = { ok: true };
+    saveRunState(stateFile, state);
 
     const outputs = JSON.parse(runCmd("terraform", ["output", "-json"], { cwd: tfDir }).stdout);
     const storageName = outputs?.storage_account_name?.value;
@@ -780,8 +815,13 @@ export async function runTerraformCanary({
     if (!verify.ok) {
       throw new Error(`Live Terraform control-plane verification failed:\n- ${verify.errors.join("\n- ")}`);
     }
+    state.steps.controlPlane = { ok: true };
+    saveRunState(stateFile, state);
   } catch (err) {
     failureError = err;
+    state.ok = false;
+    state.error = err.message;
+    saveRunState(stateFile, state);
   } finally {
     if (mode === "live" && tfApplyStarted) {
       // Ordered Terraform destroy runs in finally even on partial apply or verification failure
@@ -790,6 +830,12 @@ export async function runTerraformCanary({
     if (mode === "live" && state.rgCreated) {
       teardownResult = blockingDeleteResourceGroup(rgName);
       state.rgDeletedConfirmed = teardownResult.confirmedDeleted;
+      state.steps.teardown = { confirmedDeleted: teardownResult.confirmedDeleted };
+    }
+    if (mode === "live" || failureError) {
+      state.completedAt = new Date().toISOString();
+      state.ok = !failureError && (!state.rgCreated || Boolean(teardownResult?.confirmedDeleted));
+      saveRunState(stateFile, state);
     }
     if (!failureError && (!state.rgCreated || teardownResult?.confirmedDeleted) && !keepWorkspace) {
       try {

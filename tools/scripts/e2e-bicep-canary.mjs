@@ -81,7 +81,7 @@ export function buildAgentDrivenPrompt({ projectName = CANARY_PROJECT_NAME, regi
     `- Strictly non-zonal everywhere (no zones, zoneRedundant: false).`,
     `- If any specialist subagent lacks direct rubber-duck access, dispatch rubber-duck from the parent APEX orchestrator and record reviews via apex_review.`,
     `- Produce agent-output/${projectName}/_meta/00-session-state.json, agent-output/${projectName}/01-requirements.md, agent-output/${projectName}/02-architecture-assessment.md, agent-output/${projectName}/04-implementation-plan.md, infra/bicep/${projectName}/main.bicep, and agent-output/${projectName}/05-iac-handoff.json.`,
-    `- Ensure agent-output/${projectName}/05-iac-handoff.json includes iac_tool="Bicep", subscription_id="${APPROVED_SANDBOX_SUBSCRIPTION_ID}", region="${region}", resource_group="${rgName}", and entrypoint="infra/bicep/${projectName}/main.bicep".`,
+    `- Ensure agent-output/${projectName}/05-iac-handoff.json conforms strictly to tools/schemas/iac-handoff.schema.json (schema_version="iac-handoff-v1", project="${projectName}", iac_tool="Bicep", entrypoint={"path":"infra/bicep/${projectName}/main.bicep","kind":"bicep-main","scope":"resourceGroup"}, tree_hash, validation_summary, governance_attestation, required_inputs; no extra top-level properties).`,
     `- Do NOT execute live Azure deployment writes (stop after Step 5 CodeGen and validation).`,
   ].join("\n");
 }
