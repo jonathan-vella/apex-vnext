@@ -84,7 +84,7 @@ def enumerate_mg_subscriptions(
             break
         seen_urls.add(next_url)
 
-        rc, payload, stderr = rest_fn("POST", next_url)
+        rc, payload, stderr = rest_fn("GET", next_url)
         if rc != 0 or payload is None:
             pagination_complete = False
             errors.append(f"Failed to list Management Group descendants: {stderr or f'exit {rc}'}")
@@ -411,6 +411,37 @@ def collect_mg_baseline(
     return baseline, enum_errors
 
 
+def _baseline_age_days(baseline: dict[str, Any], *, now: datetime | None = None) -> float | None:
+    """Return the age in days of the oldest discovery timestamp in a baseline."""
+    ref_now = now or datetime.now(UTC)
+    timestamps: list[datetime] = []
+    subs = baseline.get("subscriptions") or {}
+    for env in subs.values():
+        if not isinstance(env, dict):
+            continue
+        raw_ts = env.get("discovered_at")
+        if isinstance(raw_ts, str) and raw_ts:
+            try:
+                dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+                if dt.tzinfo is not None:
+                    timestamps.append(dt)
+            except ValueError:
+                return None
+    if not timestamps:
+        raw_gen = baseline.get("generated_at")
+        if isinstance(raw_gen, str) and raw_gen:
+            try:
+                dt = datetime.fromisoformat(raw_gen.replace("Z", "+00:00"))
+                if dt.tzinfo is not None:
+                    timestamps.append(dt)
+            except ValueError:
+                return None
+    if not timestamps:
+        return None
+    oldest = min(timestamps)
+    return max(0.0, (ref_now - oldest).total_seconds() / 86400.0)
+
+
 def write_baseline_gz(baseline: dict[str, Any], out_path: Path) -> None:
     """Write a deterministic gzipped JSON baseline (mtime=0 for clean diffs)."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -440,17 +471,28 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--check-changed",
         action="store_true",
-        help="Compare against existing --out baseline and skip rewrite if policy content is unchanged.",
+        help="Compare against existing --out baseline and skip rewrite if policy content is unchanged and fresh.",
+    )
+    parser.add_argument(
+        "--refresh-after-days",
+        type=float,
+        default=5.0,
+        help="Force rewrite when existing baseline is older than this many days (default: 5.0, inside 7-day TTL).",
     )
     args = parser.parse_args(argv)
 
     out_path = Path(args.out)
     previous_fingerprint: str | None = None
+    previous_stale = False
     if args.check_changed and out_path.exists():
         try:
-            previous_fingerprint = _canonical_policy_fingerprint(load_governance_json(out_path))
+            prev_baseline = load_governance_json(out_path)
+            previous_fingerprint = _canonical_policy_fingerprint(prev_baseline)
+            age_days = _baseline_age_days(prev_baseline)
+            previous_stale = age_days is None or age_days >= args.refresh_after_days
         except (OSError, ValueError, json.JSONDecodeError, gzip.BadGzipFile):
             previous_fingerprint = None
+            previous_stale = True
 
     baseline, enum_errors = collect_mg_baseline(
         args.management_group_id,
@@ -467,7 +509,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     current_fingerprint = _canonical_policy_fingerprint(baseline)
-    changed = previous_fingerprint is None or current_fingerprint != previous_fingerprint
+    changed = previous_fingerprint is None or previous_stale or current_fingerprint != previous_fingerprint
     if changed or not out_path.exists():
         write_baseline_gz(baseline, out_path)
 

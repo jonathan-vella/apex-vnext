@@ -48,14 +48,23 @@ outputs:
 runs:
   using: "composite"
   steps:
-    - name: Verify repository visibility (fail closed on public repos)
+    - name: Verify live repository visibility (fail closed on public repos or lookup failure)
       shell: bash
       env:
-        IS_PRIVATE: ${{ github.event.repository.private }}
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
         ALLOW_PUBLIC: ${{ inputs.allow-public-repo }}
       run: |
-        if [[ "${IS_PRIVATE}" != "true" && "${ALLOW_PUBLIC}" != "true" ]]; then
-          echo "::error::Refusing to write governance baseline to a public repository. Keep the repository private or explicitly set allow-public-repo: 'true' after reviewing data-exposure risks."
+        set -euo pipefail
+        if [[ "${ALLOW_PUBLIC}" == "true" ]]; then
+          exit 0
+        fi
+        if ! is_private="$(gh api "repos/${REPO}" --jq '.private')"; then
+          echo "::error::Failed to verify live repository visibility for ${REPO}. Failing closed."
+          exit 1
+        fi
+        if [[ "${is_private}" != "true" ]]; then
+          echo "::error::Refusing to write governance baseline to a public repository (${REPO}). Keep the repository private or explicitly set allow-public-repo: 'true' after reviewing data-exposure risks."
           exit 1
         fi
 

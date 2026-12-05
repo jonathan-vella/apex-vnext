@@ -114,11 +114,39 @@ test("enforces least-privilege custom RBAC role, SHA-pinned actions, and fail-cl
     const sh = fs.readFileSync(path.join(dir, "scripts/setup-apex-governance-oidc.sh"), "utf8");
     assert.match(sh, new RegExp(CUSTOM_ROLE_NAME));
     assert.doesNotMatch(sh, /--role\s+"?(?:Reader|Contributor|Owner)"?/i, "Must never assign built-in Reader/Contributor/Owner");
-    assert.match(sh, /deployment-branch-policies/, "Must configure environment deployment branch policy");
+    assert.match(sh, /-F "deployment_branch_policy\[protected_branches\]=false"/, "Must send boolean policy fields via -F");
+    assert.match(sh, /federated-credential show/, "Must check/update existing federated credential without swallowing errors");
 
     const ps1 = fs.readFileSync(path.join(dir, "scripts/setup-apex-governance-oidc.ps1"), "utf8");
     assert.match(ps1, new RegExp(CUSTOM_ROLE_NAME));
     assert.doesNotMatch(ps1, /--role\s+"?(?:Reader|Contributor|Owner)"?/i);
+    assert.match(ps1, /\$LASTEXITCODE -ne 0/, "PowerShell bootstrap must check $LASTEXITCODE for native commands");
+    assert.match(ps1, /-F "deployment_branch_policy\[protected_branches\]=false"/);
+
+    const ciWf = fs.readFileSync(path.join(dir, ".github/workflows/apex-iac-validate.yml"), "utf8");
+    assert.match(ciWf, /hashicorp\/setup-terraform@[0-9a-f]{40}/i, "Terraform CI job must install Terraform via SHA-pinned action");
+
+    // Branch trust mode omits `environment: apex-governance` so workflow matches federated subject
+    const branchPlan = planOnboarding({
+      workspace: dir,
+      modules: ["governance-baseline"],
+      mgId: "mg-platform",
+      oidcTrustMode: "branch",
+      probeGh: false,
+      inspection: {
+        workspace: dir,
+        isGitRepo: true,
+        defaultBranch: "main",
+        visibility: "private",
+        actionsCanCreatePr: true,
+        detectedIac: "bicep",
+        lefthookInstalled: true,
+        existing: {},
+      },
+    });
+    const branchWf = branchPlan.files.find((f) => f.path === ".github/workflows/apex-governance-baseline.yml")?.content || "";
+    assert.doesNotMatch(branchWf, /environment:\s*apex-governance/);
+    assert.match(branchWf, /gh api "repos\/\$\{REPO\}" --jq '\.private'/, "Workflow must recheck live repo visibility before push");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -207,6 +235,14 @@ test("preserves existing user lefthook.yml and .gitignore entries and enforces W
     assert.match(updated, /my-custom-lint:/);
     assert.match(updated, /apex-bicep-lint:/);
     assert.doesNotMatch(updated, /apex-terraform-lint:/);
+
+    // Existing pre-commit with scripts (no commands:) must NOT append a duplicate top-level pre-commit key
+    const scriptsOnly = "pre-commit:\n  scripts:\n    'check.sh':\n      runner: bash\n";
+    const mergedScripts = mergeLefthookYaml(scriptsOnly, "bicep");
+    assert.equal((mergedScripts.match(/^pre-commit:/gm) || []).length, 1);
+    assert.match(mergedScripts, /scripts:/);
+    assert.match(mergedScripts, /commands:/);
+    assert.match(mergedScripts, /apex-bicep-lint:/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -232,21 +268,39 @@ test("staged-content secret guard and repo Copilot hook block sensitive writes",
     });
     applyOnboarding(plan);
 
-    // 1. Staged-content secret guard catches raw rule_evidence in a normal .json filename
+    // 1. Staged-content secret guard catches raw rule_evidence AND renames to .env
     fs.writeFileSync(path.join(dir, "leak.json"), '{"rule_evidence": {"raw": []}}\n', "utf8");
     spawnSync("git", ["add", "leak.json"], { cwd: dir, encoding: "utf8" });
     const guardFail = spawnSync(process.execPath, ["scripts/hooks/apex-secret-guard.mjs"], { cwd: dir, encoding: "utf8" });
     assert.equal(guardFail.status, 1);
     assert.match(guardFail.stderr, /rule_evidence/);
 
-    // 2. Repo Copilot hook blocks writing .env and allows normal .bicep files
-    const denyRes = spawnSync(process.execPath, ["scripts/hooks/apex-copilot-guard.mjs"], {
-      cwd: dir,
-      input: JSON.stringify({ toolName: "create", toolArgs: { path: ".env.local" } }),
-      encoding: "utf8",
-    });
-    assert.equal(denyRes.status, 0);
-    assert.equal(JSON.parse(denyRes.stdout).permissionDecision, "deny");
+    // Commit a benign file, then rename it to .env to verify rename (R) filter catches it
+    spawnSync("git", ["reset", "HEAD", "leak.json"], { cwd: dir, encoding: "utf8" });
+    fs.unlinkSync(path.join(dir, "leak.json"));
+    fs.writeFileSync(path.join(dir, "sample.txt"), "hello\n", "utf8");
+    spawnSync("git", ["add", "sample.txt"], { cwd: dir, encoding: "utf8" });
+    spawnSync("git", ["commit", "-m", "add sample"], { cwd: dir, encoding: "utf8" });
+    spawnSync("git", ["mv", "sample.txt", ".env"], { cwd: dir, encoding: "utf8" });
+    const renameFail = spawnSync(process.execPath, ["scripts/hooks/apex-secret-guard.mjs"], { cwd: dir, encoding: "utf8" });
+    assert.equal(renameFail.status, 1);
+    assert.match(renameFail.stderr, /\.env/);
+
+    // 2. Repo Copilot hook blocks writing .env across toolArgs, JSON-string tool_args, tool_input, and toolCalls[].args
+    for (const payload of [
+      { toolName: "create", toolArgs: { path: ".env.local" } },
+      { toolName: "create", tool_args: JSON.stringify({ filePath: "secrets/subscription-1.json" }) },
+      { toolName: "create", tool_input: { file_path: "certs/private.key" } },
+      { toolCalls: [{ name: "create", args: { path: ".env" } }] },
+    ]) {
+      const denyRes = spawnSync(process.execPath, ["scripts/hooks/apex-copilot-guard.mjs"], {
+        cwd: dir,
+        input: JSON.stringify(payload),
+        encoding: "utf8",
+      });
+      assert.equal(denyRes.status, 0);
+      assert.equal(JSON.parse(denyRes.stdout).permissionDecision, "deny");
+    }
 
     const allowRes = spawnSync(process.execPath, ["scripts/hooks/apex-copilot-guard.mjs"], {
       cwd: dir,
@@ -255,6 +309,52 @@ test("staged-content secret guard and repo Copilot hook block sensitive writes",
     });
     assert.equal(allowRes.status, 0);
     assert.equal(allowRes.stdout.trim(), "");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("empty modules selection opts into zero modules and repo-hygiene re-run preserves existing defaults", () => {
+  const dir = makeTempRepo();
+  try {
+    const emptyPlan = planOnboarding({
+      workspace: dir,
+      modules: [],
+      probeGh: false,
+      inspection: { workspace: dir, isGitRepo: true, defaultBranch: "main", visibility: "private", detectedIac: "bicep", lefthookInstalled: true, existing: {} },
+    });
+    assert.equal(emptyPlan.ok, true);
+    assert.equal(emptyPlan.files.length, 0);
+
+    // Write customized .apex/defaults.json and re-run repo-hygiene without repeating flags
+    const first = planOnboarding({
+      workspace: dir,
+      modules: ["repo-hygiene"],
+      iacTool: "terraform",
+      defaultRegion: "westeurope",
+      namingPrefix: "acme",
+      mgId: "mg-acme",
+      mandatoryTags: { costCenter: "42" },
+      policySourceMode: "target-verified",
+      probeGh: false,
+      inspection: { workspace: dir, isGitRepo: true, defaultBranch: "main", visibility: "private", detectedIac: "bicep", lefthookInstalled: true, existing: {} },
+    });
+    applyOnboarding(first);
+
+    const rerun = planOnboarding({
+      workspace: dir,
+      modules: ["repo-hygiene"],
+      probeGh: false,
+      inspection: { workspace: dir, isGitRepo: true, defaultBranch: "main", visibility: "private", detectedIac: "bicep", lefthookInstalled: true, existing: {} },
+    });
+    applyOnboarding(rerun);
+    const loaded = loadRepoDefaults(dir);
+    assert.equal(loaded.defaults?.iac_tool, "terraform");
+    assert.equal(loaded.defaults?.default_region, "westeurope");
+    assert.equal(loaded.defaults?.naming_prefix, "acme");
+    assert.equal(loaded.defaults?.management_group_id, "mg-acme");
+    assert.deepEqual(loaded.defaults?.mandatory_tags, { costCenter: "42" });
+    assert.equal(loaded.defaults?.policy_source_mode, "target-verified");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -273,7 +373,8 @@ test("committed governance baseline never bypasses corp-policy-v1 private-eviden
   try {
     const gzPath = path.join(dir, ".github/data/governance-policy-baseline.json.gz");
     fs.mkdirSync(path.dirname(gzPath), { recursive: true });
-    fs.writeFileSync(gzPath, "placeholder", "utf8");
+    // Copy a real gzipped governance baseline fixture (not a placeholder string)
+    fs.copyFileSync(path.resolve("plugins/apex/server/data/alz-corp-policy-baseline.json.gz"), gzPath);
 
     const init = spawnSync(
       "python",
@@ -286,7 +387,7 @@ test("committed governance baseline never bypasses corp-policy-v1 private-eviden
     );
     assert.equal(init.status, 0, init.stderr);
 
-    // Attempting to bind a repo-local baseline path as corp-policy-v1 private feasibility must fail
+    // Valid checkpoint invocation with positional step + sub_step must still reject a repo-local baseline
     const bind = spawnSync(
       "python",
       [
@@ -294,6 +395,8 @@ test("committed governance baseline never bypasses corp-policy-v1 private-eviden
         "apex_recall",
         "checkpoint",
         "demo-gate",
+        "2",
+        "policy_feasibility",
         "--policy-feasibility",
         gzPath,
         "--json",
@@ -305,6 +408,8 @@ test("committed governance baseline never bypasses corp-policy-v1 private-eviden
       },
     );
     assert.notEqual(bind.status, 0, "Committed baseline inside repo must not satisfy corp-policy-v1 private checkpoint");
+    const combinedOutput = `${bind.stdout || ""}\n${bind.stderr || ""}`;
+    assert.doesNotMatch(combinedOutput, /unrecognized arguments|the following arguments are required/i, "Must exercise the gate, not fail argparse");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -78,7 +78,7 @@ class CollectMgBaselineTests(unittest.TestCase):
         sub_skip = "55555555-5555-5555-5555-555555555555"
 
         def fake_rest(method: str, url: str):
-            if method == "POST" and "descendants" in url and "page=2" not in url:
+            if method == "GET" and "descendants" in url and "page=2" not in url:
                 return (
                     0,
                     {
@@ -91,7 +91,7 @@ class CollectMgBaselineTests(unittest.TestCase):
                     },
                     "",
                 )
-            if method == "POST" and "page=2" in url:
+            if method == "GET" and "descendants" in url and "page=2" in url:
                 return (
                     0,
                     {
@@ -138,7 +138,7 @@ class CollectMgBaselineTests(unittest.TestCase):
         sub_1 = "11111111-1111-1111-1111-111111111111"
 
         def fake_rest(method: str, url: str):
-            if method == "POST" and "page=2" not in url:
+            if method == "GET" and "descendants" in url and "page=2" not in url:
                 return (
                     0,
                     {
@@ -147,7 +147,7 @@ class CollectMgBaselineTests(unittest.TestCase):
                     },
                     "",
                 )
-            if method == "POST" and "page=2" in url:
+            if method == "GET" and "descendants" in url and "page=2" in url:
                 return 1, None, "HTTP 403 Forbidden"
             return 0, {"state": "Enabled", "subscriptionPolicies": {"quotaId": "EA"}}, ""
 
@@ -165,7 +165,7 @@ class CollectMgBaselineTests(unittest.TestCase):
         sub_nested = "22222222-2222-2222-2222-222222222222"
 
         def fake_rest(method: str, url: str):
-            if method == "POST":
+            if method == "GET" and "descendants" in url:
                 return (
                     0,
                     {
@@ -243,6 +243,19 @@ class CollectMgBaselineTests(unittest.TestCase):
             self.assertEqual(out.read_bytes(), before_bytes)
             # Ensure stdout does not leak subscription IDs
             self.assertNotIn(sub_1, "".join(buf))
+
+            # Aging baseline (>5d old) with identical policy content MUST still refresh to prevent TTL expiry
+            stale_env = _make_sub_envelope(sub_1)
+            stale_env["discovered_at"] = "2026-01-01T00:00:00Z"
+            stale_env["discovery_metadata"]["discovered_at"] = "2026-01-01T00:00:00Z"
+            stale_baseline = dict(baseline_obj, generated_at="2026-01-01T00:00:00Z", subscriptions={sub_1: stale_env})
+            collector.write_baseline_gz(stale_baseline, out)
+            with mock.patch.object(collector, "collect_mg_baseline", return_value=(baseline_obj, [])):
+                buf_stale: list[str] = []
+                with mock.patch.object(sys.stdout, "write", side_effect=buf_stale.append):
+                    rc_stale = collector.main(["--management-group-id", "mg-root", "--out", str(out), "--check-changed"])
+            self.assertEqual(rc_stale, 0)
+            self.assertTrue(json.loads("".join(buf_stale).strip())["changed"])
 
     def test_render_cached_governance_validates_project_binding(self) -> None:
         sub_1 = "11111111-1111-1111-1111-111111111111"

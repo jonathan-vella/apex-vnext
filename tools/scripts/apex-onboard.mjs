@@ -45,6 +45,7 @@ export const PINNED_ACTIONS = {
   checkout: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
   setupPython: "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0",
   azureLogin: "azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2.3.1",
+  setupTerraform: "hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2",
 };
 
 const BEGIN_MARKER = "# BEGIN APEX MANAGED";
@@ -187,11 +188,33 @@ export function mergeLefthookYaml(existingContent, iacTool) {
     return `${before}${managedSnippet}${after.startsWith("\n") ? after : `\n${after}`}`;
   }
 
-  // Insert cleanly under existing pre-commit.commands if present, else append a new pre-commit section
-  const preCommitCommandsRe = /^(pre-commit:\s*\n(?:[ \t]+.*\n)*?[ \t]+commands:\s*\n)/m;
-  if (preCommitCommandsRe.test(normalized)) {
-    return normalized.replace(preCommitCommandsRe, `$1${managedSnippet}\n`);
+  // Linear-time line scan (no backtracking regex): locate top-level `pre-commit:` block
+  const lines = normalized.split("\n");
+  const preCommitIdx = lines.findIndex((line) => /^pre-commit:\s*(?:#.*)?$/.test(line));
+  if (preCommitIdx >= 0) {
+    let blockEnd = lines.length;
+    let commandsIdx = -1;
+    for (let i = preCommitIdx + 1; i < lines.length; i++) {
+      const line = lines[i];
+      if (line.length > 0 && !/^[ \t]/.test(line) && !line.startsWith("#")) {
+        blockEnd = i;
+        break;
+      }
+      if (/^[ \t]+commands:\s*(?:#.*)?$/.test(line)) {
+        commandsIdx = i;
+        break;
+      }
+    }
+    if (commandsIdx >= 0) {
+      lines.splice(commandsIdx + 1, 0, managedSnippet);
+      return lines.join("\n");
+    }
+    // Existing pre-commit section without `commands:` (e.g. only `scripts:`): insert `commands:` inside it
+    const insertAt = blockEnd > 0 && lines[blockEnd - 1] === "" ? blockEnd - 1 : blockEnd;
+    lines.splice(insertAt, 0, "  commands:", managedSnippet);
+    return lines.join("\n");
   }
+
   const sep = normalized.endsWith("\n") ? "\n" : "\n\n";
   return `${normalized}${sep}pre-commit:\n  parallel: true\n  commands:\n${managedSnippet}\n`;
 }
@@ -275,7 +298,8 @@ function hasFilesWithExt(dir, ext, maxDepth, depth = 0) {
   return false;
 }
 
-function renderGovernanceWorkflow({ pluginsRef, defaultBranch, allowPublicRepo }) {
+function renderGovernanceWorkflow({ pluginsRef, defaultBranch, allowPublicRepo, oidcTrustMode = "environment" }) {
+  const envLine = oidcTrustMode === "environment" ? "\n    environment: apex-governance" : "";
   return `name: APEX Governance Policy Baseline
 
 on:
@@ -292,8 +316,7 @@ concurrency:
 
 jobs:
   collect-baseline:
-    runs-on: ubuntu-latest
-    environment: apex-governance
+    runs-on: ubuntu-latest${envLine}
     permissions:
       id-token: write
       contents: write
@@ -324,6 +347,8 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: \${{ github.token }}
+          REPO: \${{ github.repository }}
+          ALLOW_PUBLIC: '${allowPublicRepo ? "true" : "false"}'
           DEFAULT_BRANCH: ${defaultBranch}
           COVERAGE: \${{ steps.baseline.outputs.coverage-status }}
           PROCESSED: \${{ steps.baseline.outputs.subscriptions-processed }}
@@ -331,6 +356,16 @@ jobs:
           BLOCKERS: \${{ steps.baseline.outputs.total-blockers }}
         run: |
           set -euo pipefail
+          if [[ "\${ALLOW_PUBLIC}" != "true" ]]; then
+            if ! is_private="$(gh api "repos/\${REPO}" --jq '.private')"; then
+              echo "::error::Failed to verify live repository visibility before push. Failing closed."
+              exit 1
+            fi
+            if [[ "\${is_private}" != "true" ]]; then
+              echo "::error::Repository became public during workflow execution. Refusing to push baseline."
+              exit 1
+            fi
+          fi
           branch="chore/apex-governance-baseline"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -361,7 +396,7 @@ jobs:
 `;
 }
 
-function renderOidcBootstrapBash({ mgId, defaultBranch }) {
+function renderOidcBootstrapBash({ mgId, defaultBranch, oidcTrustMode = "environment" }) {
   const actionsJson = JSON.stringify(CUSTOM_ROLE_ACTIONS, null, 4);
   return `#!/usr/bin/env bash
 # Least-privilege Entra ID OIDC bootstrap for APEX Governance Policy Baseline.
@@ -369,17 +404,18 @@ function renderOidcBootstrapBash({ mgId, defaultBranch }) {
 # Required ONE-TIME human bootstrapper permissions (not granted to the runtime SP):
 #   - Entra ID: Application Administrator or Cloud Application Administrator
 #   - Azure RBAC: Owner or User Access Administrator (+ custom role creation) at MG scope
-#   - GitHub: Repository Admin (to configure environment branch protection & repo variables)
+#   - GitHub: Repository Admin (to configure environment/branch protection & repo variables)
 set -euo pipefail
 
 MG_ID="\${1:-${mgId || "<management-group-id>"}}"
 REPO="\${2:-\$(gh repo view --json nameWithOwner --jq .nameWithOwner)}"
 DEFAULT_BRANCH="\${3:-${defaultBranch}}"
+TRUST_MODE="\${4:-${oidcTrustMode}}"
 APP_NAME="apex-governance-baseline-\${REPO//\\//-}"
 ENV_NAME="apex-governance"
 
 if [[ "\${MG_ID}" == "<management-group-id>" || -z "\${MG_ID}" ]]; then
-  echo "Usage: $0 <management-group-id> [owner/repo] [default-branch]" >&2
+  echo "Usage: $0 <management-group-id> [owner/repo] [default-branch] [environment|branch]" >&2
   exit 1
 fi
 
@@ -402,18 +438,30 @@ if [[ -z "\${APP_ID}" ]]; then
 fi
 SP_OBJ_ID="$(az ad sp show --id "\${APP_ID}" --query id -o tsv 2>/dev/null || az ad sp create --id "\${APP_ID}" --query id -o tsv)"
 
-echo "==> Configuring protected GitHub Environment '\${ENV_NAME}' (fail-closed)..."
-SUBJECT="repo:\${REPO}:environment:\${ENV_NAME}"
-if gh api --method PUT "repos/\${REPO}/environments/\${ENV_NAME}" -f "deployment_branch_policy[protected_branches]=false" -f "deployment_branch_policy[custom_branch_policies]=true" >/dev/null 2>&1 \\
-  && gh api --method POST "repos/\${REPO}/environments/\${ENV_NAME}/deployment-branch-policies" -f "name=\${DEFAULT_BRANCH}" -f "type=branch" >/dev/null 2>&1; then
-  echo "    Protected environment '\${ENV_NAME}' restricted to branch '\${DEFAULT_BRANCH}'."
-else
-  echo "    Environment branch protection unavailable; failing closed to default-branch ref subject."
-  SUBJECT="repo:\${REPO}:ref:refs/heads/\${DEFAULT_BRANCH}"
-  gh api "repos/\${REPO}/branches/\${DEFAULT_BRANCH}/protection" >/dev/null 2>&1 || {
-    echo "ERROR: Neither environment protection nor default-branch protection is enabled. Refusing to create unprotected OIDC trust." >&2
+if [[ "\${TRUST_MODE}" == "environment" ]]; then
+  echo "==> Configuring protected GitHub Environment '\${ENV_NAME}' (fail-closed)..."
+  SUBJECT="repo:\${REPO}:environment:\${ENV_NAME}"
+  gh api --method PUT "repos/\${REPO}/environments/\${ENV_NAME}" \\
+    -F "deployment_branch_policy[protected_branches]=false" \\
+    -F "deployment_branch_policy[custom_branch_policies]=true" >/dev/null || {
+    echo "ERROR: Failed to configure protected GitHub Environment '\${ENV_NAME}'. If Environments are unavailable on this plan, re-run onboarding with --oidc-trust-mode branch." >&2
     exit 1
   }
+  gh api --method POST "repos/\${REPO}/environments/\${ENV_NAME}/deployment-branch-policies" \\
+    -f "name=\${DEFAULT_BRANCH}" -f "type=branch" >/dev/null || {
+    echo "ERROR: Failed to restrict environment '\${ENV_NAME}' to branch '\${DEFAULT_BRANCH}'. Refusing to create unprotected OIDC trust." >&2
+    exit 1
+  }
+elif [[ "\${TRUST_MODE}" == "branch" ]]; then
+  echo "==> Verifying default-branch protection for '\${DEFAULT_BRANCH}' (fail-closed)..."
+  SUBJECT="repo:\${REPO}:ref:refs/heads/\${DEFAULT_BRANCH}"
+  gh api "repos/\${REPO}/branches/\${DEFAULT_BRANCH}/protection" >/dev/null || {
+    echo "ERROR: Branch '\${DEFAULT_BRANCH}' is not protected. Enable branch protection before creating OIDC trust." >&2
+    exit 1
+  }
+else
+  echo "ERROR: Invalid trust mode '\${TRUST_MODE}'. Expected 'environment' or 'branch'." >&2
+  exit 1
 fi
 
 echo "==> Configuring OIDC Federated Identity Credential (\${SUBJECT})..."
@@ -427,7 +475,11 @@ FED_JSON="$(cat <<EOF
 }
 EOF
 )"
-az ad app federated-credential create --id "\${APP_ID}" --parameters "\${FED_JSON}" >/dev/null 2>&1 || true
+if az ad app federated-credential show --id "\${APP_ID}" --federated-credential-id "apex-governance-oidc" >/dev/null 2>&1; then
+  az ad app federated-credential update --id "\${APP_ID}" --federated-credential-id "apex-governance-oidc" --parameters "\${FED_JSON}" >/dev/null
+else
+  az ad app federated-credential create --id "\${APP_ID}" --parameters "\${FED_JSON}" >/dev/null
+fi
 
 echo "==> Creating least-privilege custom RBAC role '${CUSTOM_ROLE_NAME}' at MG '\${MG_ID}'..."
 MG_SCOPE="/providers/Microsoft.Management/managementGroups/\${MG_ID}"
@@ -444,7 +496,11 @@ cat > "\${ROLE_FILE}" <<EOF
   "AssignableScopes": ["\${MG_SCOPE}"]
 }
 EOF
-az role definition create --role-definition "\${ROLE_FILE}" >/dev/null 2>&1 || az role definition update --role-definition "\${ROLE_FILE}" >/dev/null
+if az role definition list --name "${CUSTOM_ROLE_NAME}" --scope "\${MG_SCOPE}" --query '[0].id' -o tsv | grep -q .; then
+  az role definition update --role-definition "\${ROLE_FILE}" >/dev/null
+else
+  az role definition create --role-definition "\${ROLE_FILE}" >/dev/null
+fi
 
 echo "==> Assigning '${CUSTOM_ROLE_NAME}' to Service Principal at '\${MG_SCOPE}'..."
 az role assignment create \\
@@ -462,64 +518,75 @@ echo "Done! Trigger '.github/workflows/apex-governance-baseline.yml' via workflo
 `;
 }
 
-function renderOidcBootstrapPs1({ mgId, defaultBranch }) {
+function renderOidcBootstrapPs1({ mgId, defaultBranch, oidcTrustMode = "environment" }) {
   const actionsList = CUSTOM_ROLE_ACTIONS.map((a) => `    "${a}"`).join(",\n");
   return `# Least-privilege Entra ID OIDC bootstrap for APEX Governance Policy Baseline.
 #
 # Required ONE-TIME human bootstrapper permissions (not granted to the runtime SP):
 #   - Entra ID: Application Administrator or Cloud Application Administrator
 #   - Azure RBAC: Owner or User Access Administrator (+ custom role creation) at MG scope
-#   - GitHub: Repository Admin (to configure environment branch protection & repo variables)
+#   - GitHub: Repository Admin (to configure environment/branch protection & repo variables)
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true)]
   [string]$ManagementGroupId = "${mgId || ""}",
   [string]$Repo = "",
-  [string]$DefaultBranch = "${defaultBranch}"
+  [string]$DefaultBranch = "${defaultBranch}",
+  [ValidateSet("environment", "branch")]
+  [string]$TrustMode = "${oidcTrustMode}"
 )
 
 $ErrorActionPreference = "Stop"
 
+function Invoke-Checked {
+  param([string]$Label, [scriptblock]$Command)
+  $out = & $Command
+  if ($LASTEXITCODE -ne 0) {
+    throw "$Label failed (exit $LASTEXITCODE)."
+  }
+  return $out
+}
+
 if (-not $Repo) {
-  $Repo = (gh repo view --json nameWithOwner --jq .nameWithOwner).Trim()
+  $Repo = (Invoke-Checked "gh repo view" { gh repo view --json nameWithOwner --jq .nameWithOwner }).Trim()
 }
 $AppName = "apex-governance-baseline-" + ($Repo -replace "/", "-")
 $EnvName = "apex-governance"
 
 Write-Host "==> Preflighting Azure CLI and GitHub CLI authentication..."
-$TenantId = (az account show --query tenantId -o tsv).Trim()
-gh auth status | Out-Null
+$TenantId = (Invoke-Checked "az account show" { az account show --query tenantId -o tsv }).Trim()
+Invoke-Checked "gh auth status" { gh auth status } | Out-Null
 
-$Visibility = (gh repo view $Repo --json visibility --jq .visibility).Trim().ToLowerInvariant()
+$Visibility = (Invoke-Checked "gh repo visibility" { gh repo view $Repo --json visibility --jq .visibility }).Trim().ToLowerInvariant()
 if ($Visibility -eq "public") {
   throw "Repository $Repo is PUBLIC. Refusing to bootstrap committed governance baseline on a public repo."
 }
 
 Write-Host "==> Creating or reusing Entra ID application (OIDC only, zero client secrets)..."
-$AppId = (az ad app list --display-name $AppName --query "[0].appId" -o tsv).Trim()
+$AppId = (Invoke-Checked "az ad app list" { az ad app list --display-name $AppName --query "[0].appId" -o tsv }).Trim()
 if (-not $AppId) {
-  $AppId = (az ad app create --display-name $AppName --query appId -o tsv).Trim()
+  $AppId = (Invoke-Checked "az ad app create" { az ad app create --display-name $AppName --query appId -o tsv }).Trim()
 }
 $SpObjId = (az ad sp show --id $AppId --query id -o tsv 2>$null)
-if (-not $SpObjId) {
-  $SpObjId = (az ad sp create --id $AppId --query id -o tsv).Trim()
+if ($LASTEXITCODE -ne 0 -or -not $SpObjId) {
+  $SpObjId = (Invoke-Checked "az ad sp create" { az ad sp create --id $AppId --query id -o tsv }).Trim()
 }
 
-Write-Host "==> Configuring protected GitHub Environment '$EnvName' (fail-closed)..."
-$Subject = "repo:$($Repo):environment:$EnvName"
-$envOk = $false
-try {
-  gh api --method PUT "repos/$Repo/environments/$EnvName" -f "deployment_branch_policy[protected_branches]=false" -f "deployment_branch_policy[custom_branch_policies]=true" | Out-Null
-  gh api --method POST "repos/$Repo/environments/$EnvName/deployment-branch-policies" -f "name=$DefaultBranch" -f "type=branch" | Out-Null
-  $envOk = $true
-} catch {
-  $envOk = $false
-}
-
-if (-not $envOk) {
-  Write-Host "    Environment branch protection unavailable; failing closed to default-branch ref subject."
+if ($TrustMode -eq "environment") {
+  Write-Host "==> Configuring protected GitHub Environment '$EnvName' (fail-closed)..."
+  $Subject = "repo:$($Repo):environment:$EnvName"
+  Invoke-Checked "configure GitHub environment '$EnvName'" {
+    gh api --method PUT "repos/$Repo/environments/$EnvName" -F "deployment_branch_policy[protected_branches]=false" -F "deployment_branch_policy[custom_branch_policies]=true"
+  } | Out-Null
+  Invoke-Checked "restrict environment '$EnvName' to branch '$DefaultBranch'" {
+    gh api --method POST "repos/$Repo/environments/$EnvName/deployment-branch-policies" -f "name=$DefaultBranch" -f "type=branch"
+  } | Out-Null
+} else {
+  Write-Host "==> Verifying default-branch protection for '$DefaultBranch' (fail-closed)..."
   $Subject = "repo:$($Repo):ref:refs/heads/$DefaultBranch"
-  gh api "repos/$Repo/branches/$DefaultBranch/protection" | Out-Null
+  Invoke-Checked "verify branch protection on '$DefaultBranch'" {
+    gh api "repos/$Repo/branches/$DefaultBranch/protection"
+  } | Out-Null
 }
 
 $FedParams = @{
@@ -529,10 +596,15 @@ $FedParams = @{
   description = "APEX least-privilege governance baseline collector"
   audiences   = @("api://AzureADTokenExchange")
 } | ConvertTo-Json -Compress
-try {
-  az ad app federated-credential create --id $AppId --parameters $FedParams | Out-Null
-} catch {
-  Write-Host "    Federated credential already exists or updated."
+az ad app federated-credential show --id $AppId --federated-credential-id "apex-governance-oidc" 2>$null | Out-Null
+if ($LASTEXITCODE -eq 0) {
+  Invoke-Checked "update federated credential" {
+    az ad app federated-credential update --id $AppId --federated-credential-id "apex-governance-oidc" --parameters $FedParams
+  } | Out-Null
+} else {
+  Invoke-Checked "create federated credential" {
+    az ad app federated-credential create --id $AppId --parameters $FedParams
+  } | Out-Null
 }
 
 $MgScope = "/providers/Microsoft.Management/managementGroups/$ManagementGroupId"
@@ -551,20 +623,23 @@ ${actionsList}
 $RoleFile = [System.IO.Path]::GetTempFileName()
 try {
   Set-Content -Path $RoleFile -Value $RoleDef -Encoding UTF8
-  try {
-    az role definition create --role-definition $RoleFile | Out-Null
-  } catch {
-    az role definition update --role-definition $RoleFile | Out-Null
+  $existingRole = (az role definition list --name "${CUSTOM_ROLE_NAME}" --scope $MgScope --query "[0].id" -o tsv 2>$null)
+  if ($LASTEXITCODE -eq 0 -and $existingRole) {
+    Invoke-Checked "update custom role" { az role definition update --role-definition $RoleFile } | Out-Null
+  } else {
+    Invoke-Checked "create custom role" { az role definition create --role-definition $RoleFile } | Out-Null
   }
 } finally {
   Remove-Item -Path $RoleFile -Force -ErrorAction SilentlyContinue
 }
 
-az role assignment create --assignee-object-id $SpObjId --assignee-principal-type ServicePrincipal --role "${CUSTOM_ROLE_NAME}" --scope $MgScope | Out-Null
+Invoke-Checked "assign custom role" {
+  az role assignment create --assignee-object-id $SpObjId --assignee-principal-type ServicePrincipal --role "${CUSTOM_ROLE_NAME}" --scope $MgScope
+} | Out-Null
 
-gh variable set AZURE_CLIENT_ID --repo $Repo --body $AppId
-gh variable set AZURE_TENANT_ID --repo $Repo --body $TenantId
-gh variable set APEX_MG_ID --repo $Repo --body $ManagementGroupId
+Invoke-Checked "set AZURE_CLIENT_ID" { gh variable set AZURE_CLIENT_ID --repo $Repo --body $AppId } | Out-Null
+Invoke-Checked "set AZURE_TENANT_ID" { gh variable set AZURE_TENANT_ID --repo $Repo --body $TenantId } | Out-Null
+Invoke-Checked "set APEX_MG_ID" { gh variable set APEX_MG_ID --repo $Repo --body $ManagementGroupId } | Out-Null
 
 Write-Host "Done! Trigger '.github/workflows/apex-governance-baseline.yml' via workflow_dispatch to verify."
 `;
@@ -599,7 +674,7 @@ const BLOCKED_CONTENT_PATTERNS = [
   { label: "Raw private policy rule_evidence", re: /"rule_evidence"\\s*:\\s*\\{/ },
 ];
 
-const filesRes = spawnSync("git", ["diff", "--cached", "--name-only", "--diff-filter=ACM"], { encoding: "utf8" });
+const filesRes = spawnSync("git", ["diff", "--cached", "--name-only", "--diff-filter=ACMR"], { encoding: "utf8" });
 if (filesRes.status !== 0) process.exit(0);
 const files = (filesRes.stdout || "").split(/\\r?\\n/).filter(Boolean);
 const findings = [];
@@ -610,7 +685,7 @@ for (const file of files) {
   }
 }
 
-const diffRes = spawnSync("git", ["diff", "--cached", "-U0", "--diff-filter=ACM"], { encoding: "utf8", maxBuffer: 10 * 1024 * 1024 });
+const diffRes = spawnSync("git", ["diff", "--cached", "-U0", "--diff-filter=ACMR"], { encoding: "utf8", maxBuffer: 10 * 1024 * 1024 });
 if (diffRes.status === 0 && diffRes.stdout) {
   for (const line of diffRes.stdout.split(/\\r?\\n/)) {
     if (!line.startsWith("+") || line.startsWith("+++")) continue;
@@ -734,15 +809,47 @@ if (process.argv.includes("--post-format")) {
   process.exit(0);
 }
 
-const args = payload?.toolArgs ?? payload?.tool_args ?? {};
-const targetPath = typeof args === "object" && args ? String(args.path ?? args.filePath ?? "") : "";
-if (targetPath && BLOCKED_TARGET_RE.test(targetPath)) {
-  process.stdout.write(
-    JSON.stringify({
-      permissionDecision: "deny",
-      permissionDecisionReason: \`APEX repo hook blocked write to sensitive/private path: \${targetPath}\`,
-    }) + "\\n",
-  );
+function parseArgObject(rawArgs) {
+  if (!rawArgs) return null;
+  if (typeof rawArgs === "string") {
+    try {
+      const parsed = JSON.parse(rawArgs);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return typeof rawArgs === "object" ? rawArgs : null;
+}
+
+function extractTargetPaths(p) {
+  const candidates = [];
+  const collect = (rawArgs) => {
+    const obj = parseArgObject(rawArgs);
+    if (!obj) return;
+    for (const key of ["path", "filePath", "file_path", "targetPath", "target_path"]) {
+      if (typeof obj[key] === "string" && obj[key].trim()) candidates.push(obj[key].trim());
+    }
+  };
+  collect(p?.toolArgs);
+  collect(p?.tool_args);
+  collect(p?.tool_input);
+  if (Array.isArray(p?.toolCalls)) {
+    for (const call of p.toolCalls) collect(call?.args ?? call?.arguments ?? call?.input);
+  }
+  return candidates;
+}
+
+for (const targetPath of extractTargetPaths(payload)) {
+  if (BLOCKED_TARGET_RE.test(targetPath)) {
+    process.stdout.write(
+      JSON.stringify({
+        permissionDecision: "deny",
+        permissionDecisionReason: \`APEX repo hook blocked write to sensitive/private path: \${targetPath}\`,
+      }) + "\\n",
+    );
+    break;
+  }
 }
 `;
 }
@@ -779,6 +886,11 @@ function renderCiIacValidateWorkflow(iacTool) {
     steps:
       - name: Checkout repository
         uses: ${PINNED_ACTIONS.checkout}
+      - name: Set up Terraform
+        uses: ${PINNED_ACTIONS.setupTerraform}
+        with:
+          terraform_version: '1.11.x'
+          terraform_wrapper: false
       - name: Check Terraform formatting and validate
         shell: bash
         run: |
@@ -812,19 +924,24 @@ ${jobs.join("\n\n")}
 
 export function planOnboarding(options) {
   const workspace = path.resolve(options.workspace || process.cwd());
-  const modules = Array.isArray(options.modules) && options.modules.length > 0 ? options.modules : [...ALL_MODULES];
+  const modules = options.modules === undefined ? [...ALL_MODULES] : Array.isArray(options.modules) ? options.modules : [];
   const unknown = modules.filter((m) => !ALL_MODULES.includes(m));
   if (unknown.length > 0) {
     throw new Error(`Unknown onboarding module(s): ${unknown.join(", ")}`);
   }
 
   const inspection = options.inspection || inspectRepo(workspace, { probeGh: options.probeGh ?? false });
-  const iacTool = options.iacTool || inspection.detectedIac || "bicep";
-  const defaultRegion = options.defaultRegion || "swedencentral";
-  const namingPrefix = options.namingPrefix ?? "";
-  const mandatoryTags = options.mandatoryTags || { env: "dev", managedBy: "apex" };
-  const policySourceMode = options.policySourceMode || "ask";
-  const mgId = options.mgId || "";
+  const existingDefaults = loadRepoDefaults(workspace).defaults || {};
+  const iacTool = options.iacTool ?? existingDefaults.iac_tool ?? inspection.detectedIac ?? "bicep";
+  const defaultRegion = options.defaultRegion ?? existingDefaults.default_region ?? "swedencentral";
+  const namingPrefix = options.namingPrefix !== undefined ? options.namingPrefix : (existingDefaults.naming_prefix ?? "");
+  const mandatoryTags = options.mandatoryTags ?? existingDefaults.mandatory_tags ?? { env: "dev", managedBy: "apex" };
+  const policySourceMode = options.policySourceMode ?? existingDefaults.policy_source_mode ?? "ask";
+  const mgId = options.mgId !== undefined ? options.mgId : (existingDefaults.management_group_id ?? "");
+  const oidcTrustMode = options.oidcTrustMode ?? "environment";
+  if (!["environment", "branch"].includes(oidcTrustMode)) {
+    throw new Error(`Invalid oidcTrustMode '${oidcTrustMode}'. Expected 'environment' or 'branch'.`);
+  }
   const pluginsRef = options.pluginsRef || DEFAULT_PLUGINS_REF;
   const allowPublicRepo = Boolean(options.allowPublicRepo);
 
@@ -857,10 +974,16 @@ export function planOnboarding(options) {
   if (modules.includes("governance-baseline") && blockers.length === 0) {
     addFile(
       ".github/workflows/apex-governance-baseline.yml",
-      renderGovernanceWorkflow({ pluginsRef, defaultBranch: inspection.defaultBranch, allowPublicRepo }),
+      renderGovernanceWorkflow({ pluginsRef, defaultBranch: inspection.defaultBranch, allowPublicRepo, oidcTrustMode }),
     );
-    addFile("scripts/setup-apex-governance-oidc.sh", renderOidcBootstrapBash({ mgId, defaultBranch: inspection.defaultBranch }));
-    addFile("scripts/setup-apex-governance-oidc.ps1", renderOidcBootstrapPs1({ mgId, defaultBranch: inspection.defaultBranch }));
+    addFile(
+      "scripts/setup-apex-governance-oidc.sh",
+      renderOidcBootstrapBash({ mgId, defaultBranch: inspection.defaultBranch, oidcTrustMode }),
+    );
+    addFile(
+      "scripts/setup-apex-governance-oidc.ps1",
+      renderOidcBootstrapPs1({ mgId, defaultBranch: inspection.defaultBranch, oidcTrustMode }),
+    );
   }
 
   if (modules.includes("git-hooks")) {
@@ -950,7 +1073,6 @@ export function applyOnboarding(plan, { dryRun = false } = {}) {
 function parseCliArgs(argv) {
   const opts = {
     workspace: process.cwd(),
-    modules: [...ALL_MODULES],
     dryRun: false,
     json: false,
     allowPublicRepo: false,
@@ -959,12 +1081,15 @@ function parseCliArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--workspace") opts.workspace = argv[++i];
-    else if (arg === "--modules") opts.modules = argv[++i].split(",").map((s) => s.trim()).filter(Boolean);
-    else if (arg === "--mg-id") opts.mgId = argv[++i];
+    else if (arg === "--modules") {
+      const raw = argv[++i] ?? "";
+      opts.modules = raw.split(",").map((s) => s.trim()).filter(Boolean);
+    } else if (arg === "--mg-id") opts.mgId = argv[++i];
     else if (arg === "--iac") opts.iacTool = argv[++i];
     else if (arg === "--region") opts.defaultRegion = argv[++i];
     else if (arg === "--naming-prefix") opts.namingPrefix = argv[++i];
     else if (arg === "--policy-source") opts.policySourceMode = argv[++i];
+    else if (arg === "--oidc-trust-mode") opts.oidcTrustMode = argv[++i];
     else if (arg === "--plugins-ref") opts.pluginsRef = argv[++i];
     else if (arg === "--allow-public-repo") opts.allowPublicRepo = true;
     else if (arg === "--no-gh-probe") opts.probeGh = false;
