@@ -267,3 +267,45 @@ test("validateRepoDefaults rejects invalid schema values", () => {
     [],
   );
 });
+
+test("committed governance baseline never bypasses corp-policy-v1 private-evidence gate", () => {
+  const dir = makeTempRepo();
+  try {
+    const gzPath = path.join(dir, ".github/data/governance-policy-baseline.json.gz");
+    fs.mkdirSync(path.dirname(gzPath), { recursive: true });
+    fs.writeFileSync(gzPath, "placeholder", "utf8");
+
+    const init = spawnSync(
+      "python",
+      ["-m", "apex_recall", "init", "demo-gate", "--json"],
+      {
+        cwd: dir,
+        env: { ...process.env, PYTHONPATH: path.resolve("tools/apex-recall/src") },
+        encoding: "utf8",
+      },
+    );
+    assert.equal(init.status, 0, init.stderr);
+
+    // Attempting to bind a repo-local baseline path as corp-policy-v1 private feasibility must fail
+    const bind = spawnSync(
+      "python",
+      [
+        "-m",
+        "apex_recall",
+        "checkpoint",
+        "demo-gate",
+        "--policy-feasibility",
+        gzPath,
+        "--json",
+      ],
+      {
+        cwd: dir,
+        env: { ...process.env, PYTHONPATH: path.resolve("tools/apex-recall/src") },
+        encoding: "utf8",
+      },
+    );
+    assert.notEqual(bind.status, 0, "Committed baseline inside repo must not satisfy corp-policy-v1 private checkpoint");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

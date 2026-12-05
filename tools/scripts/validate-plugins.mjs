@@ -215,6 +215,7 @@ export function validateBuiltPlugins({ builtDir = DEFAULT_BUILT } = {}) {
     "plugins/apex/skills/apex-start/SKILL.md",
     "plugins/apex/skills/apex-resume/SKILL.md",
     "plugins/apex/skills/apex-health/SKILL.md",
+    "plugins/apex/skills/apex-onboard/SKILL.md",
     "plugins/apex/skills/apex-waf-assess/SKILL.md",
     "plugins/apex/server/data/avm-module-index.json",
     "plugins/apex/server/data/azure-deprecations.json",

@@ -2,10 +2,10 @@
 
 ## Status
 
-- **State**: Revised after rubber-duck review (Ready for Phase 1 implementation)
+- **State**: Implemented on `feat/apex-repo-onboarding` (Draft PR)
 - **Owner**: Jonathan Vella ([@jonathan-vella](https://github.com/jonathan-vella)) with GitHub Copilot
 - **Created**: 2026-12-05
-- **Updated**: 2026-12-05 (incorporated all 12 rubber-duck review findings)
+- **Updated**: 2026-12-05 (Phases 1–3 implemented & verified)
 - **Scope**: Provide a guided, idempotent repository onboarding experience for adopters of `apex@apex-plugins` via
   both an interactive **`/apex-onboard`** skill and a standalone **Node 26 CLI**, backed by a **least-privilege**
   Entra ID OIDC + reusable GitHub Action (`jonathan-vella/apex-plugins/actions/governance-baseline`) and 4 opt-in
