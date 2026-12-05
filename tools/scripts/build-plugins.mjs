@@ -195,6 +195,7 @@ export function buildPlugins({ outputDir = DEFAULT_OUT, skipMcpBuild = false } =
     "render_cached_governance.py",
     "governance_baseline.py",
     "generate_alz_baseline.py",
+    "collect_mg_baseline.py",
   ]) {
     copyFileNormalized(
       path.join(PLUGIN_SRC, "skills/apex-azure-governance-discovery/scripts", pyScript),
@@ -210,6 +211,33 @@ export function buildPlugins({ outputDir = DEFAULT_OUT, skipMcpBuild = false } =
     copyFileNormalized(
       path.join(REPO_ROOT, "tools/scripts", pyScript),
       path.join(pluginOut, "server/python", pyScript),
+    );
+  }
+
+  // 3b. Bundle reusable composite GitHub Action with self-contained Python/schema closure
+  const actionOut = path.join(outRoot, "actions/governance-baseline");
+  copyFileNormalized(
+    path.join(REPO_ROOT, "actions/governance-baseline/action.yml"),
+    path.join(actionOut, "action.yml"),
+  );
+  for (const pyScript of [
+    "collect_mg_baseline.py",
+    "discover.py",
+    "render_governance.py",
+    "governance_baseline.py",
+  ]) {
+    copyFileNormalized(
+      path.join(PLUGIN_SRC, "skills/apex-azure-governance-discovery/scripts", pyScript),
+      path.join(actionOut, "scripts", pyScript),
+    );
+  }
+  for (const schemaFile of [
+    "governance-baseline.schema.json",
+    "governance-constraints.schema.json",
+  ]) {
+    copyFileNormalized(
+      path.join(REPO_ROOT, "tools/schemas", schemaFile),
+      path.join(actionOut, "schemas", schemaFile),
     );
   }
 
