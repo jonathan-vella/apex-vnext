@@ -38,6 +38,11 @@ import {
   validateProtectedPaths,
 } from "../scripts/e2e-self-heal.mjs";
 import { evaluatePreToolGuard } from "../scripts/pretool-guard.mjs";
+import {
+  reconcileStepState,
+  runAgentDrivenStepPipeline,
+  validateStepCompletionReceipt,
+} from "../scripts/_lib/e2e-step-runner.mjs";
 
 test("failure classifier separates azure_env, code_or_prompt, and non_healable conservatively", () => {
   assert.equal(classifyCheckFailure("bicep-preview", "ARM error: 429 TooManyRequests"), "azure_env");
@@ -557,6 +562,208 @@ test("terraform handoff validation enforces iac-handoff-v1 schema, verdict, and 
     fs.writeFileSync(handoffPath, JSON.stringify(validHandoff, null, 2), "utf8");
     const parsed = validateTerraformHandoff(ws, handoffPath);
     assert.equal(parsed.iac_tool, "Terraform");
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("step-scoped canary runner requires validated completion receipts, rejects non-timeout failures, and handles timeout-after-completion", async () => {
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "apex-step-runner-complete-")));
+  const isolatedHome = path.join(ws, "isolated-home");
+  fs.mkdirSync(isolatedHome, { recursive: true });
+  try {
+    const project = "bicep-canary";
+    const metaDir = path.join(ws, "agent-output", project, "_meta");
+    const contractsDir = path.join(ws, "agent-output", project, "contracts");
+    fs.mkdirSync(metaDir, { recursive: true });
+    fs.mkdirSync(contractsDir, { recursive: true });
+
+    // Exit 0 without persisted completion receipt MUST fail closed
+    await assert.rejects(
+      () =>
+        runAgentDrivenStepPipeline({
+          workspace: ws,
+          projectName: project,
+          track: "bicep",
+          isolatedHome,
+          basePrompt: "base",
+          steps: [{ id: "1", label: "Requirements", owner: "apex:02-requirements" }],
+          invokeStep: async () => ({ ok: true, status: 0, stdout: "done", stderr: "", error: null }),
+        }),
+      /without valid completion receipt/i,
+    );
+
+    // Non-timeout process failure (exit 1) MUST fail closed even if persisted state looks complete
+    await assert.rejects(
+      () =>
+        runAgentDrivenStepPipeline({
+          workspace: ws,
+          projectName: project,
+          track: "bicep",
+          isolatedHome,
+          basePrompt: "base",
+          steps: [{ id: "1", label: "Requirements", owner: "apex:02-requirements" }],
+          invokeStep: async () => {
+            fs.writeFileSync(path.join(ws, "agent-output", project, "01-requirements.md"), "# Requirements\n", "utf8");
+            fs.writeFileSync(path.join(contractsDir, "sku-manifest.json"), '{"schema_version":"sku-manifest-v1"}\n', "utf8");
+            fs.writeFileSync(
+              path.join(metaDir, "00-session-state.json"),
+              JSON.stringify({ current_step: 2, steps: { "1": { status: "complete" } } }),
+              "utf8",
+            );
+            return { ok: false, status: 1, stdout: "", stderr: "fatal crash", error: null };
+          },
+        }),
+      /failed in Step 1/i,
+    );
+
+    // Reset state and verify timeout AFTER step completed persisted state & artifacts advances without re-invoking
+    fs.unlinkSync(path.join(metaDir, "00-session-state.json"));
+    let callCount = 0;
+    const res = await runAgentDrivenStepPipeline({
+      workspace: ws,
+      projectName: project,
+      track: "bicep",
+      isolatedHome,
+      basePrompt: "base",
+      steps: [{ id: "1", label: "Requirements", owner: "apex:02-requirements" }],
+      invokeStep: async () => {
+        callCount += 1;
+        fs.writeFileSync(path.join(ws, "agent-output", project, "01-requirements.md"), "# Requirements\n", "utf8");
+        fs.writeFileSync(path.join(contractsDir, "sku-manifest.json"), '{"schema_version":"sku-manifest-v1"}\n', "utf8");
+        fs.writeFileSync(
+          path.join(metaDir, "00-session-state.json"),
+          JSON.stringify({ current_step: 2, steps: { "1": { status: "complete" } } }),
+          "utf8",
+        );
+        return {
+          ok: false,
+          status: 1,
+          stdout: "",
+          stderr: "",
+          timedOut: true,
+          error: Object.assign(new Error("spawn copilot ETIMEDOUT"), { code: "ETIMEDOUT" }),
+        };
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(callCount, 1);
+    assert.equal(res.steps["1"].outcome, "completed_after_timeout");
+    assert.ok(res.steps["1"].receipt.artifactHashes["agent-output/bicep-canary/01-requirements.md"]);
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("step-scoped canary runner reconciles step-scoped reviews, pricing ledger, and validates cost estimates on retry", async () => {
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "apex-step-runner-retry-")));
+  const isolatedHome = path.join(ws, "isolated-home");
+  const sessionEventsDir = path.join(isolatedHome, "session-state", "s1");
+  fs.mkdirSync(sessionEventsDir, { recursive: true });
+  try {
+    const project = "bicep-canary";
+    const metaDir = path.join(ws, "agent-output", project, "_meta");
+    const contractsDir = path.join(ws, "agent-output", project, "contracts");
+    const evidenceDir = path.join(contractsDir, "pricing-evidence");
+    fs.mkdirSync(metaDir, { recursive: true });
+    fs.mkdirSync(evidenceDir, { recursive: true });
+
+    // Seed a prior-step rubber-duck review event that MUST NOT be attributed to Step 2 retry
+    fs.writeFileSync(
+      path.join(sessionEventsDir, "events.jsonl"),
+      [
+        JSON.stringify({ type: "subagent.started", data: { toolCallId: "rd-step1-old", agentName: "rubber-duck" } }),
+        JSON.stringify({ type: "subagent.completed", data: { toolCallId: "rd-step1-old", agentName: "rubber-duck" } }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+
+    const seenPrompts = [];
+    // Stub cost estimate {"status":"COMPLETE"} must fail validateEstimate inside Step 2 receipt
+    await assert.rejects(
+      () =>
+        runAgentDrivenStepPipeline({
+          workspace: ws,
+          projectName: project,
+          track: "bicep",
+          isolatedHome,
+          basePrompt: "base",
+          steps: [{ id: "2", label: "Architect", owner: "apex:03-architect" }],
+          maxTimeoutRetries: 1,
+          invokeStep: async ({ attempt, prompt }) => {
+            seenPrompts.push(prompt);
+            if (attempt === 1) {
+              fs.writeFileSync(
+                path.join(metaDir, "00-session-state.json"),
+                JSON.stringify({ current_step: 2, steps: { "2": { status: "in_progress" } } }),
+                "utf8",
+              );
+              fs.appendFileSync(
+                path.join(sessionEventsDir, "events.jsonl"),
+                [
+                  JSON.stringify({
+                    type: "session.usage_record",
+                    data: { usage: { inputTokens: 1000, cacheReadTokens: 800, outputTokens: 120, duration: 5000 } },
+                  }),
+                  JSON.stringify({ type: "subagent.started", data: { toolCallId: "rd-step2-new", agentName: "rubber-duck" } }),
+                  JSON.stringify({ type: "subagent.completed", data: { toolCallId: "rd-step2-new", agentName: "rubber-duck" } }),
+                ].join("\n") + "\n",
+                "utf8",
+              );
+              fs.writeFileSync(
+                path.join(evidenceDir, "request-ledger.json"),
+                JSON.stringify({
+                  schema_version: "pricing-request-ledger-v1",
+                  attempts: [{ call_id: "asp-p0-r1", state: "issued", issued_at: new Date().toISOString() }],
+                }),
+                "utf8",
+              );
+              return {
+                ok: false,
+                status: 1,
+                stdout: "",
+                stderr: "",
+                timedOut: true,
+                error: Object.assign(new Error("spawn copilot ETIMEDOUT"), { code: "ETIMEDOUT" }),
+              };
+            }
+            // Attempt 2 writes an invalid stub cost estimate — receipt MUST reject it
+            fs.writeFileSync(path.join(ws, "agent-output", project, "02-architecture-assessment.md"), "# Arch\n", "utf8");
+            fs.writeFileSync(path.join(contractsDir, "02-cost-estimate.json"), JSON.stringify({ status: "COMPLETE" }), "utf8");
+            fs.writeFileSync(
+              path.join(metaDir, "00-session-state.json"),
+              JSON.stringify({ current_step: 3, steps: { "2": { status: "complete" } } }),
+              "utf8",
+            );
+            return { ok: true, status: 0, stdout: "step 2 stub", stderr: "", error: null };
+          },
+        }),
+      /failed validateEstimate/i,
+    );
+
+    // Retry prompt MUST carry ONLY step-2 review ID (not prior step-1 review ID) and outstanding pricing reservation
+    assert.equal(seenPrompts.length, 2);
+    assert.match(seenPrompts[1], /rd-step2-new/);
+    assert.doesNotMatch(seenPrompts[1], /rd-step1-old/);
+    assert.match(seenPrompts[1], /asp-p0-r1/);
+
+    // Step 5 receipt requires project-root 05-iac-handoff.json (contracts-only is rejected)
+    fs.writeFileSync(
+      path.join(metaDir, "00-session-state.json"),
+      JSON.stringify({ current_step: 5, steps: { "5": { status: "complete" } } }),
+      "utf8",
+    );
+    const bicepDir = path.join(ws, "infra", "bicep", project);
+    fs.mkdirSync(bicepDir, { recursive: true });
+    fs.writeFileSync(path.join(bicepDir, "main.bicep"), "targetScope = 'resourceGroup'\n", "utf8");
+    fs.writeFileSync(path.join(contractsDir, "05-iac-handoff.json"), '{"schema_version":"iac-handoff-v1"}\n', "utf8");
+    const step5MissingRoot = validateStepCompletionReceipt({ workspace: ws, projectName: project, track: "bicep", stepId: "5" });
+    assert.equal(step5MissingRoot.complete, false);
+    fs.writeFileSync(path.join(ws, "agent-output", project, "05-iac-handoff.json"), '{"schema_version":"iac-handoff-v1"}\n', "utf8");
+    const step5Valid = validateStepCompletionReceipt({ workspace: ws, projectName: project, track: "bicep", stepId: "5" });
+    assert.equal(step5Valid.complete, true);
+    const recon = reconcileStepState({ workspace: ws, projectName: project, track: "bicep", stepId: "5", isolatedHome });
+    assert.equal(recon.receipt.complete, true);
   } finally {
     fs.rmSync(ws, { recursive: true, force: true });
   }
