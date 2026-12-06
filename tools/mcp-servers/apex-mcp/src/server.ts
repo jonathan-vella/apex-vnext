@@ -261,39 +261,88 @@ export function createApexMcpServer(): McpServer {
         }
         const receipts: Array<Record<string, unknown>> = [];
         let failedIndex: number | null = null;
+        let committedCount = 0;
+        let resumeFromIndex: number | null = null;
+        let reconciliationRequired = false;
+        let reindexRequired = false;
         for (let i = 0; i < operations.length; i++) {
           const op = operations[i];
           const subcmd = ACTION_TO_SUBCOMMAND[op.action];
           const cliArgs = [subcmd, ...(op.args ?? [])];
           if (!cliArgs.includes("--json")) cliArgs.push("--json");
-          const res = runApexRecall(cliArgs, realRoot);
+          let res;
+          try {
+            res = runApexRecall(cliArgs, realRoot);
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            receipts.push({
+              index: i,
+              action: op.action,
+              ok: false,
+              committed: null,
+              outcome: "unknown",
+              reconciliationRequired: true,
+              exitCode: null,
+              error: message,
+            });
+            failedIndex = i;
+            reconciliationRequired = true;
+            resumeFromIndex = null;
+            break;
+          }
+          const parsedOutcome =
+            res.parsed && typeof res.parsed === "object" && !Array.isArray(res.parsed)
+              ? (res.parsed as Record<string, unknown>).outcome
+              : null;
+          const committedButIndexStale = res.exitCode === 3 || parsedOutcome === "committed_but_index_stale";
           const opOk = res.exitCode === 0;
           receipts.push({
             index: i,
             action: op.action,
             ok: opOk,
+            committed: opOk || committedButIndexStale,
+            outcome: opOk ? "completed" : committedButIndexStale ? "committed_but_index_stale" : "failed",
+            ...(committedButIndexStale ? { indexStale: true, reindexRequired: true } : {}),
             exitCode: res.exitCode,
             cacheRebuilt: res.cacheRebuilt,
             result: res.parsed,
             ...(res.stderr ? { stderr: res.stderr } : {}),
           });
-          if (!opOk) {
+          if (opOk) {
+            committedCount = i + 1;
+          } else if (committedButIndexStale) {
+            committedCount = i + 1;
             failedIndex = i;
+            reindexRequired = true;
+            resumeFromIndex = i + 1 < operations.length ? i + 1 : null;
+            break;
+          } else {
+            failedIndex = i;
+            resumeFromIndex = i;
             break;
           }
         }
         const ok = failedIndex === null;
         const completedCount = failedIndex === null ? receipts.length : failedIndex;
-        const remainingCount = failedIndex === null ? 0 : operations.length - failedIndex;
+        const remainingCount =
+          failedIndex === null
+            ? 0
+            : reindexRequired
+              ? operations.length - (failedIndex + 1)
+              : operations.length - failedIndex;
         return jsonResult(
           {
             ok,
             action: "batch",
             permission_granted: false,
             completedCount,
+            committedCount,
             totalCount: operations.length,
             failedIndex,
+            resumeFromIndex,
             remainingCount,
+            reconciliationRequired,
+            reindexRequired,
             receipts,
           },
           !ok,
