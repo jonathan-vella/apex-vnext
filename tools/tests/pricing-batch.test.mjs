@@ -12,7 +12,7 @@ import {
 } from "../scripts/cost-estimate.mjs";
 
 function makeTempWorkspace(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "apex-pricing-batch-"));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "apex-pricing-batch-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const contractsDir = path.join(dir, "agent-output", "demo", "contracts");
   const metaDir = path.join(dir, "agent-output", "demo", "_meta");
