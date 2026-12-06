@@ -106,6 +106,19 @@ function probeAzCli(): { installed: boolean; signedIn: boolean; tenantId: string
   return { installed: true, signedIn: Boolean(tenantId), tenantId };
 }
 
+const BATCHABLE_SESSION_ACTIONS = [
+  "init",
+  "show",
+  "handoff",
+  "checkpoint",
+  "start_step",
+  "decide",
+  "policy_source",
+  "finding",
+  "review_audit",
+  "reindex",
+] as const;
+
 const SESSION_ACTIONS = [
   "init",
   "show",
@@ -209,20 +222,84 @@ export function createApexMcpServer(): McpServer {
     version: SERVER_VERSION,
   });
 
-  // 1. apex_session — bridges bundled Python 3.15 apex-recall with full 1:1 command parity
+  // 1. apex_session — bridges bundled Python 3.15 apex-recall with full 1:1 command parity + sequential batching
   server.registerTool(
     "apex_session",
     {
       description:
-        "Manage APEX session state, gated transitions, checkpoints, policy-source, review-audit, check-gate, recover-state, search, and standalone assessments via bundled Python 3.15 apex-recall.",
+        "Manage APEX session state, gated transitions, checkpoints, policy-source, review-audit, check-gate, recover-state, search, standalone assessments, and sequential state-recording batches (action='batch') via bundled Python 3.15 apex-recall.",
       inputSchema: z.object({
         workspace: z.string().describe("Absolute path to the target repository / worktree."),
-        action: z.enum(SESSION_ACTIONS),
+        action: z.enum([...SESSION_ACTIONS, "batch"]),
         args: z.array(z.string()).optional().describe("Positional and flag arguments passed to the apex-recall subcommand."),
+        operations: z
+          .array(
+            z.object({
+              action: z.enum(BATCHABLE_SESSION_ACTIONS),
+              args: z.array(z.string()).default([]),
+            }),
+          )
+          .min(1)
+          .max(25)
+          .optional()
+          .describe("Ordered list of routine state-recording operations for action='batch' (stops on first failure; excludes complete_step and transition)."),
       }),
     },
-    async ({ workspace, action, args = [] }) => {
+    async ({ workspace, action, args = [], operations }) => {
       const realRoot = assertWorkspaceRoot(workspace);
+      if (action === "batch") {
+        if (!Array.isArray(operations) || operations.length === 0) {
+          return jsonResult(
+            {
+              ok: false,
+              action: "batch",
+              permission_granted: false,
+              error: "operations[] (1..25 routine session actions) is required for action='batch'",
+            },
+            true,
+          );
+        }
+        const receipts: Array<Record<string, unknown>> = [];
+        let failedIndex: number | null = null;
+        for (let i = 0; i < operations.length; i++) {
+          const op = operations[i];
+          const subcmd = ACTION_TO_SUBCOMMAND[op.action];
+          const cliArgs = [subcmd, ...(op.args ?? [])];
+          if (!cliArgs.includes("--json")) cliArgs.push("--json");
+          const res = runApexRecall(cliArgs, realRoot);
+          const opOk = res.exitCode === 0;
+          receipts.push({
+            index: i,
+            action: op.action,
+            ok: opOk,
+            exitCode: res.exitCode,
+            cacheRebuilt: res.cacheRebuilt,
+            result: res.parsed,
+            ...(res.stderr ? { stderr: res.stderr } : {}),
+          });
+          if (!opOk) {
+            failedIndex = i;
+            break;
+          }
+        }
+        const ok = failedIndex === null;
+        const completedCount = failedIndex === null ? receipts.length : failedIndex;
+        const remainingCount = failedIndex === null ? 0 : operations.length - failedIndex;
+        return jsonResult(
+          {
+            ok,
+            action: "batch",
+            permission_granted: false,
+            completedCount,
+            totalCount: operations.length,
+            failedIndex,
+            remainingCount,
+            receipts,
+          },
+          !ok,
+        );
+      }
+
       const subcmd = ACTION_TO_SUBCOMMAND[action];
       const cliArgs = [subcmd, ...args];
       if (!cliArgs.includes("--json")) cliArgs.push("--json");
