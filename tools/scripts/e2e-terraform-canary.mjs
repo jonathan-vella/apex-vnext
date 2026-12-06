@@ -494,7 +494,7 @@ function runCmd(cmd, args, { cwd = REPO_ROOT, env = process.env, timeoutMs = 300
       `${cmd} ${args.join(" ")} failed (exit ${res.status}):\n${res.stdout ?? ""}\n${res.stderr ?? ""}${res.error ? `\n${res.error.message}` : ""}`,
     );
   }
-  return { ok, status: res.status ?? 1, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+  return { ok, status: res.status ?? 1, stdout: res.stdout ?? "", stderr: res.stderr ?? "", error: res.error ?? null };
 }
 
 function azBin() {

@@ -228,10 +228,11 @@ def run(args) -> int:
         prev_ref = prev_val.get("scope_ref")
         if (
             prev_val.get("scope_sha256") == scope_hash
+            and prev_val.get("policy_read_scope") == scope["policy_read_scope"]
             and isinstance(prev_ref, str)
             and re.fullmatch(r"[0-9a-f]{32}", prev_ref)
-            and (scope_directory(prev_ref) / "scope.json").is_file()
         ):
+            private_scope(project, data)
             reference = prev_ref
             reusing_existing = True
         elif "scope_ref" not in prev_val:
@@ -246,6 +247,7 @@ def run(args) -> int:
                 isinstance(prev_tenant, str)
                 and prev_tenant.lower() == scope["tenant_id"]
                 and prev_subs == scope["subscription_ids"]
+                and prev_val.get("policy_read_scope") == scope["policy_read_scope"]
             ):
                 promoted_previous = data["decisions"]["material_inputs"].pop("azure_read_scope")
                 reference = uuid.uuid4().hex
