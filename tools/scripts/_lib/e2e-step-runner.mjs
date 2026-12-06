@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { validateEstimate } from "../cost-estimate.mjs";
+import { resolveContractPath } from "./project-paths.mjs";
 
 export const DEFAULT_STEP_TIMEOUT_MS = 720_000; // 12 minutes per step
 export const DEFAULT_MAX_TIMEOUT_RETRIES = 1;
@@ -15,11 +16,57 @@ export const CANARY_STEPS = [
   { id: "5", label: "CodeGen", owner: "apex:06-codegen" },
 ];
 
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+function listPosixDescendants(rootPid) {
+  const res = spawnSync("ps", ["-eo", "pid=,ppid="], {
+    encoding: "utf8",
+    timeout: 5_000,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (res.error || res.status !== 0 || !res.stdout) return [];
+  const childrenByParent = new Map();
+  for (const line of res.stdout.split(/\r?\n/)) {
+    const m = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    const ppid = Number(m[2]);
+    if (!childrenByParent.has(ppid)) childrenByParent.set(ppid, []);
+    childrenByParent.get(ppid).push(pid);
+  }
+  const descendants = [];
+  const queue = [...(childrenByParent.get(rootPid) ?? [])];
+  const seen = new Set([rootPid]);
+  while (queue.length > 0) {
+    const pid = queue.shift();
+    if (seen.has(pid)) continue;
+    seen.add(pid);
+    descendants.push(pid);
+    for (const childPid of childrenByParent.get(pid) ?? []) {
+      if (!seen.has(childPid)) queue.push(childPid);
+    }
+  }
+  return descendants;
+}
+
 /**
- * Spawns a command and terminates its entire process tree on timeout, awaiting
- * full exit before returning so retries never overlap orphaned child processes.
+ * Spawns a command and terminates its entire process tree on timeout (including
+ * descendants that created their own process group/session on POSIX), awaiting
+ * bounded exit verification so retries never overlap surviving processes.
  */
-export function runProcessTreeSafe(cmd, args, { cwd, env, timeoutMs = DEFAULT_STEP_TIMEOUT_MS } = {}) {
+export function runProcessTreeSafe(
+  cmd,
+  args,
+  { cwd, env, timeoutMs = DEFAULT_STEP_TIMEOUT_MS, killGraceMs = 10_000 } = {},
+) {
   return new Promise((resolve) => {
     const isWin = process.platform === "win32";
     const isWinCmd = isWin && /\.(cmd|bat)$/i.test(cmd);
@@ -35,28 +82,97 @@ export function runProcessTreeSafe(cmd, args, { cwd, env, timeoutMs = DEFAULT_ST
     const stdoutChunks = [];
     const stderrChunks = [];
     let timedOut = false;
+    let cleanupFailed = false;
+    let cleanupError = null;
     let spawnErr = null;
     let settled = false;
+    let graceTimer = null;
+
+    const finalize = (code) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (graceTimer) clearTimeout(graceTimer);
+      const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+      const stderr = Buffer.concat(stderrChunks).toString("utf8");
+      const error = cleanupFailed
+        ? Object.assign(
+            new Error(`spawn ${cmd} ETIMEDOUT after ${timeoutMs}ms (process-tree cleanup failed: ${cleanupError})`),
+            { code: "ETIMEDOUT", cleanupFailed: true },
+          )
+        : timedOut
+          ? Object.assign(new Error(`spawn ${cmd} ETIMEDOUT after ${timeoutMs}ms`), { code: "ETIMEDOUT" })
+          : spawnErr;
+      const ok = !timedOut && !cleanupFailed && !error && code === 0;
+      resolve({
+        ok,
+        status: code ?? 1,
+        stdout,
+        stderr,
+        error,
+        timedOut,
+        cleanupFailed,
+      });
+    };
 
     const killTree = () => {
       if (!child.pid) return;
-      try {
-        if (isWin) {
-          spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
-            windowsHide: true,
-            stdio: "ignore",
-            timeout: 15_000,
-          });
-        } else {
-          process.kill(-child.pid, "SIGKILL");
+      if (isWin) {
+        const tk = spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+          windowsHide: true,
+          encoding: "utf8",
+          timeout: 15_000,
+        });
+        // taskkill exit code 128 means the process was not found (already exited)
+        const tkFailed = Boolean(tk.error) || (tk.status !== 0 && tk.status !== 128);
+        if (tkFailed) {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            /* Best-effort fallback. */
+          }
+          if (isPidAlive(child.pid)) {
+            cleanupFailed = true;
+            cleanupError = tk.error?.message || `taskkill exited ${tk.status}`;
+          }
         }
-      } catch {
+      } else {
+        const descendants = listPosixDescendants(child.pid);
         try {
-          child.kill("SIGKILL");
-        } catch {
-          /* Process already exited. */
+          process.kill(-child.pid, "SIGKILL");
+        } catch (err) {
+          if (err?.code !== "ESRCH") {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              /* Best-effort fallback. */
+            }
+          }
+        }
+        // Kill any descendants that created a separate process group or session
+        const allPids = new Set([...descendants, ...listPosixDescendants(child.pid)]);
+        for (const pid of allPids) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {
+            /* Already exited. */
+          }
+        }
+        const survivors = [child.pid, ...allPids].filter((pid) => isPidAlive(pid));
+        if (survivors.length > 0) {
+          cleanupFailed = true;
+          cleanupError = `surviving pids: ${survivors.join(", ")}`;
         }
       }
+
+      // Bounded grace timer so a stuck/unkillable descendant never hangs the promise forever
+      graceTimer = setTimeout(() => {
+        if (isPidAlive(child.pid)) {
+          cleanupFailed = true;
+          cleanupError = cleanupError || `child pid ${child.pid} did not exit within ${killGraceMs}ms`;
+        }
+        finalize(1);
+      }, killGraceMs);
     };
 
     const timer =
@@ -74,23 +190,7 @@ export function runProcessTreeSafe(cmd, args, { cwd, env, timeoutMs = DEFAULT_ST
     });
 
     child.on("close", (code) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      const stdout = Buffer.concat(stdoutChunks).toString("utf8");
-      const stderr = Buffer.concat(stderrChunks).toString("utf8");
-      const error = timedOut
-        ? Object.assign(new Error(`spawn ${cmd} ETIMEDOUT after ${timeoutMs}ms`), { code: "ETIMEDOUT" })
-        : spawnErr;
-      const ok = !timedOut && !error && code === 0;
-      resolve({
-        ok,
-        status: code ?? 1,
-        stdout,
-        stderr,
-        error,
-        timedOut,
-      });
+      finalize(code);
     });
   });
 }
@@ -113,6 +213,50 @@ function findNonEmptyCandidate(workspace, relCandidates) {
     const abs = path.join(workspace, rel);
     if (fs.existsSync(abs) && fs.statSync(abs).isFile() && fs.statSync(abs).size > 0) {
       return { rel: rel.replaceAll("\\", "/"), abs };
+    }
+  }
+  return null;
+}
+
+function resolveOriginalPricingRequestPath(workspace, projectName, estimateAbs, parsedEstimate) {
+  const projectDir = path.join(workspace, "agent-output", projectName);
+  const evidenceDir = path.join(path.dirname(estimateAbs), "pricing-evidence");
+  const expectedReqHash = typeof parsedEstimate?.request_sha256 === "string" ? parsedEstimate.request_sha256 : null;
+
+  // Find candidate original request files under _meta/ (most recent first)
+  const searchDirs = [path.join(projectDir, "_meta"), path.join(projectDir, "contracts"), projectDir];
+  const jsonFiles = [];
+  for (const dir of searchDirs) {
+    if (!fs.existsSync(dir)) continue;
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.endsWith(".json")) continue;
+      if (!/cost.*request/i.test(name)) continue;
+      const abs = path.join(dir, name);
+      const stat = fs.statSync(abs);
+      if (stat.isFile() && stat.size > 0) jsonFiles.push({ abs, mtimeMs: stat.mtimeMs });
+    }
+  }
+  jsonFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+  // Prefer exact match whose sha256 binds to request-<origSha>-<estimate.request_sha256>.json
+  if (expectedReqHash && fs.existsSync(evidenceDir)) {
+    for (const { abs } of jsonFiles) {
+      const origSha = sha256File(abs);
+      const bindingFile = path.join(evidenceDir, `request-${origSha}-${expectedReqHash}.json`);
+      if (fs.existsSync(bindingFile)) return abs;
+    }
+  }
+
+  // Fallback: match by resolved output_path
+  const norm = (p) => (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p));
+  const targetOut = norm(estimateAbs);
+  for (const { abs } of jsonFiles) {
+    const raw = readJsonIfExists(abs);
+    if (typeof raw?.output_path === "string") {
+      const resolvedOut = path.isAbsolute(raw.output_path)
+        ? raw.output_path
+        : path.resolve(workspace, raw.output_path);
+      if (norm(resolvedOut) === targetOut) return abs;
     }
   }
   return null;
@@ -147,7 +291,14 @@ function findMatchingCostEstimate(workspace, projectName) {
       validationError: `${latest.rel} has status=${parsed?.status ?? "unreadable"} (expected COMPLETE)`,
     };
   }
-  const validation = validateEstimate(parsed, { cwd: workspace });
+  const requestPath = resolveOriginalPricingRequestPath(workspace, projectName, latest.abs, parsed);
+  if (!requestPath) {
+    return {
+      found: null,
+      validationError: `${latest.rel} has no matching persisted original pricing request under agent-output/${projectName}/_meta/`,
+    };
+  }
+  const validation = validateEstimate(parsed, { cwd: workspace, requestPath });
   if (!validation.ok) {
     return {
       found: null,
@@ -172,7 +323,10 @@ export function requiredArtifactsForStep(stepId, { projectName, track }) {
     ];
   }
   if (stepId === "3_5") {
-    return [{ key: "governance", candidates: [`${base}/04-governance-constraints.md`] }];
+    return [
+      { key: "governance_md", candidates: [`${base}/04-governance-constraints.md`] },
+      { key: "governance_json", governanceContract: true },
+    ];
   }
   if (stepId === "4") {
     return [{ key: "plan", candidates: [`${base}/04-implementation-plan.md`] }];
@@ -195,7 +349,8 @@ export function requiredArtifactsForStep(stepId, { projectName, track }) {
  * 00-session-state.json and required non-empty artifacts (never trusts exit code 0 alone).
  */
 export function validateStepCompletionReceipt({ workspace, projectName, track, stepId }) {
-  const statePath = path.join(workspace, "agent-output", projectName, "_meta", "00-session-state.json");
+  const projectDir = path.join(workspace, "agent-output", projectName);
+  const statePath = path.join(projectDir, "_meta", "00-session-state.json");
   const sessionState = readJsonIfExists(statePath);
   const stepRecord = sessionState?.steps?.[stepId] ?? null;
   const stepStatus = stepRecord?.status ?? "missing";
@@ -214,6 +369,24 @@ export function validateStepCompletionReceipt({ workspace, projectName, track, s
         );
       } else {
         artifactHashes[found.rel] = sha256File(found.abs);
+      }
+    } else if (spec.governanceContract) {
+      let contractPath = null;
+      try {
+        const resolved = resolveContractPath(projectDir, "04-governance-constraints.json");
+        if (resolved && fs.existsSync(resolved) && fs.statSync(resolved).isFile() && fs.statSync(resolved).size > 0) {
+          contractPath = resolved;
+        }
+      } catch {
+        contractPath = null;
+      }
+      if (!contractPath) {
+        missingArtifacts.push(`agent-output/${projectName}/[contracts/]04-governance-constraints.json (or private policy store)`);
+      } else {
+        const key = contractPath.startsWith(workspace)
+          ? path.relative(workspace, contractPath).replaceAll("\\", "/")
+          : `private:04-governance-constraints.json`;
+        artifactHashes[key] = sha256File(contractPath);
       }
     } else {
       const found = findNonEmptyCandidate(workspace, spec.candidates);
@@ -403,9 +576,7 @@ export function buildScopedStepPrompt({ basePrompt, step, projectName, reconcili
 
 export function isTimeoutResult(res) {
   if (!res) return false;
-  if (res.timedOut === true) return true;
-  if (res.error?.code === "ETIMEDOUT") return true;
-  return /ETIMEDOUT/i.test(`${res.error?.message ?? ""}\n${res.stderr ?? ""}`);
+  return res.timedOut === true || res.error?.code === "ETIMEDOUT";
 }
 
 /**
@@ -505,6 +676,13 @@ export async function runAgentDrivenStepPipeline({
       if (blockedOnUser) {
         finalOutcome = "blocked_user_input";
         lastError = `Agent-driven canary Step ${step.id} (${step.label}) blocked on USER_INPUT_REQUIRED.`;
+        break;
+      }
+
+      // If process-tree cleanup failed after timeout, fail closed without retrying to prevent overlapping descendants
+      if (res.cleanupFailed || res.error?.cleanupFailed) {
+        finalOutcome = "process_cleanup_failed";
+        lastError = `Agent-driven canary Step ${step.id} (${step.label}) timed out and process-tree cleanup failed: ${res.error?.message ?? "unknown"}`;
         break;
       }
 

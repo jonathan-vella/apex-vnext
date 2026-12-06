@@ -39,10 +39,18 @@ import {
 } from "../scripts/e2e-self-heal.mjs";
 import { evaluatePreToolGuard } from "../scripts/pretool-guard.mjs";
 import {
+  isTimeoutResult,
   reconcileStepState,
   runAgentDrivenStepPipeline,
   validateStepCompletionReceipt,
 } from "../scripts/_lib/e2e-step-runner.mjs";
+import {
+  bindCostRequest,
+  captureMcpResponse,
+  executePricingQueryBatch,
+  publishEstimate,
+} from "../scripts/cost-estimate.mjs";
+import { digestObject } from "../scripts/_lib/pricing-evidence.mjs";
 
 test("failure classifier separates azure_env, code_or_prompt, and non_healable conservatively", () => {
   assert.equal(classifyCheckFailure("bicep-preview", "ARM error: 429 TooManyRequests"), "azure_env");
@@ -593,7 +601,15 @@ test("step-scoped canary runner requires validated completion receipts, rejects 
       /without valid completion receipt/i,
     );
 
-    // Non-timeout process failure (exit 1) MUST fail closed even if persisted state looks complete
+    // Exit 1 with "ETIMEDOUT" in stderr MUST NOT be treated as a process timeout
+    assert.equal(isTimeoutResult({ ok: false, status: 1, stderr: "fetch failed: ETIMEDOUT", error: null }), false);
+    assert.equal(isTimeoutResult({ ok: false, status: 1, timedOut: true, error: null }), true);
+    assert.equal(
+      isTimeoutResult({ ok: false, status: 1, error: Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }) }),
+      true,
+    );
+
+    // Non-timeout process failure (exit 1, even with ETIMEDOUT in stderr) MUST fail closed even if persisted state looks complete
     await assert.rejects(
       () =>
         runAgentDrivenStepPipeline({
@@ -611,14 +627,43 @@ test("step-scoped canary runner requires validated completion receipts, rejects 
               JSON.stringify({ current_step: 2, steps: { "1": { status: "complete" } } }),
               "utf8",
             );
-            return { ok: false, status: 1, stdout: "", stderr: "fatal crash", error: null };
+            return { ok: false, status: 1, stdout: "", stderr: "internal MCP ETIMEDOUT", error: null };
           },
         }),
       /failed in Step 1/i,
     );
 
-    // Reset state and verify timeout AFTER step completed persisted state & artifacts advances without re-invoking
+    // Cleanup failure on timeout MUST fail closed without retrying
+    let cleanupCalls = 0;
     fs.unlinkSync(path.join(metaDir, "00-session-state.json"));
+    await assert.rejects(
+      () =>
+        runAgentDrivenStepPipeline({
+          workspace: ws,
+          projectName: project,
+          track: "bicep",
+          isolatedHome,
+          basePrompt: "base",
+          steps: [{ id: "1", label: "Requirements", owner: "apex:02-requirements" }],
+          maxTimeoutRetries: 1,
+          invokeStep: async () => {
+            cleanupCalls += 1;
+            return {
+              ok: false,
+              status: 1,
+              stdout: "",
+              stderr: "",
+              timedOut: true,
+              cleanupFailed: true,
+              error: Object.assign(new Error("cleanup failed"), { code: "ETIMEDOUT", cleanupFailed: true }),
+            };
+          },
+        }),
+      /process-tree cleanup failed/i,
+    );
+    assert.equal(cleanupCalls, 1);
+
+    // Verify timeout AFTER step completed persisted state & artifacts advances without re-invoking
     let callCount = 0;
     const res = await runAgentDrivenStepPipeline({
       workspace: ws,
@@ -727,7 +772,7 @@ test("step-scoped canary runner reconciles step-scoped reviews, pricing ledger, 
                 error: Object.assign(new Error("spawn copilot ETIMEDOUT"), { code: "ETIMEDOUT" }),
               };
             }
-            // Attempt 2 writes an invalid stub cost estimate — receipt MUST reject it
+            // Attempt 2 writes an invalid stub cost estimate — receipt MUST reject it (missing original request / invalid estimate)
             fs.writeFileSync(path.join(ws, "agent-output", project, "02-architecture-assessment.md"), "# Arch\n", "utf8");
             fs.writeFileSync(path.join(contractsDir, "02-cost-estimate.json"), JSON.stringify({ status: "COMPLETE" }), "utf8");
             fs.writeFileSync(
@@ -738,7 +783,7 @@ test("step-scoped canary runner reconciles step-scoped reviews, pricing ledger, 
             return { ok: true, status: 0, stdout: "step 2 stub", stderr: "", error: null };
           },
         }),
-      /failed validateEstimate/i,
+      /no matching persisted original pricing request|failed validateEstimate/i,
     );
 
     // Retry prompt MUST carry ONLY step-2 review ID (not prior step-1 review ID) and outstanding pricing reservation
@@ -746,6 +791,166 @@ test("step-scoped canary runner reconciles step-scoped reviews, pricing ledger, 
     assert.match(seenPrompts[1], /rd-step2-new/);
     assert.doesNotMatch(seenPrompts[1], /rd-step1-old/);
     assert.match(seenPrompts[1], /asp-p0-r1/);
+
+    // Valid COMPLETE Step 2 cost estimate with persisted original request MUST pass validateStepCompletionReceipt
+    const ws2 = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "apex-step2-valid-")));
+    try {
+      const m2 = path.join(ws2, "agent-output", project, "_meta");
+      const c2 = path.join(ws2, "agent-output", project, "contracts");
+      fs.mkdirSync(m2, { recursive: true });
+      fs.mkdirSync(c2, { recursive: true });
+      fs.writeFileSync(path.join(ws2, "agent-output", project, "02-architecture-assessment.md"), "# Arch\n", "utf8");
+      const reqPath = path.join(m2, "02-cost-estimate-request.json");
+      const outPath = path.join(c2, "02-cost-estimate.json");
+      const rawReq = {
+        project_name: project,
+        region: "swedencentral",
+        currency: "USD",
+        output_path: `agent-output/${project}/contracts/02-cost-estimate.json`,
+        resource_list: [
+          { name: "asp-p0", service_name: "Azure App Service", sku: "P0v4", region: "swedencentral", quantity: 1 },
+        ],
+      };
+      fs.writeFileSync(reqPath, `${JSON.stringify(rawReq, null, 2)}\n`, "utf8");
+      const binding = bindCostRequest(rawReq, { requestPath: reqPath, cwd: ws2 });
+      const qP0 = {
+        serviceName: "Azure App Service",
+        armRegionName: "swedencentral",
+        armSkuName: "P0v4",
+        currencyCode: "USD",
+        priceType: "Consumption",
+      };
+      executePricingQueryBatch({
+        requestPath: reqPath,
+        outputPath: outPath,
+        items: [{ callId: "asp-ok", query: qP0 }],
+        cwd: ws2,
+      });
+      const ev = captureMcpResponse({
+        output: outPath,
+        query: qP0,
+        call_id: "asp-ok",
+        native_call_id: "nat-ok-1",
+        response_bytes: Buffer.from(
+          JSON.stringify({
+            status: 200,
+            results: {
+              prices: [
+                {
+                  meterId: "meter-p0v4",
+                  meterName: "P0 v4 App",
+                  serviceName: "Azure App Service",
+                  productName: "Azure App Service Premium v4 Plan - Linux",
+                  skuName: "P0v4",
+                  armSkuName: "P0v4",
+                  armRegionName: "swedencentral",
+                  currencyCode: "USD",
+                  type: "Consumption",
+                  unitOfMeasure: "1 Hour",
+                  tierMinimumUnits: 0,
+                  effectiveStartDate: "2025-01-01T00:00:00Z",
+                  retailPrice: 0.1,
+                },
+              ],
+            },
+          }),
+          "utf8",
+        ),
+        cwd: ws2,
+      });
+      const draftPath = `${outPath}.tmp`;
+      fs.writeFileSync(
+        draftPath,
+        JSON.stringify(
+          {
+            schema_version: "cost-estimate-v2",
+            purpose: "monthly-estimate",
+            status: "COMPLETE",
+            project_name: project,
+            region: "swedencentral",
+            currency: "USD",
+            queried_at: ev.queried_at,
+            data_source: "Azure MCP pricing_get",
+            confidence: "High",
+            optimization_notes: [],
+            savings_status: "none",
+            savings_reason: "Pay-as-you-go dev tier",
+            eligible_strategies: [],
+            request_snapshot: binding.request_snapshot,
+            request_sha256: binding.request_sha256,
+            request_binding_path: binding.request_binding_path,
+            request_binding_sha256: binding.request_binding_sha256,
+            mcp_calls_used: 1,
+            direct_api_calls_used: 0,
+            budget_exceeded: false,
+            monthly_total: 73,
+            yearly_total: 876,
+            unresolved_items: [],
+            evidence: [
+              {
+                source: "mcp",
+                evidence_path: ev.evidence_path,
+                response_sha256: ev.response_sha256,
+              },
+            ],
+            resources: [
+              {
+                name: "asp-p0",
+                service_name: "Azure App Service",
+                sku: "P0v4",
+                region: "swedencentral",
+                billing_region: "swedencentral",
+                quantity: 1,
+                price_type: "Consumption",
+                product_name: "Azure App Service Premium v4 Plan - Linux",
+                meter_name: "P0 v4 App",
+                meter_id: "meter-p0v4",
+                sku_name: "P0v4",
+                arm_sku_name: "P0v4",
+                effective_start_date: "2025-01-01T00:00:00Z",
+                retail_price: 0.1,
+                unit_of_measure: "1 Hour",
+                hours_per_month: 730,
+                usage_amount: 730,
+                usage_scope: "per-instance",
+                unit_conversion: { native_unit: "1 Hour", usage_unit: "hours", units_per_native_unit: 1, reason: "1:1" },
+                monthly_cost: 73,
+                request_line_sha256: digestObject(binding.request_snapshot.lines[0]),
+                evidence_ref: { evidence_path: ev.evidence_path, row_sha256: [ev.meter_rows[0].row_sha256] },
+                notes: "P0v4 Linux App Service Plan; 730 hours/month",
+              },
+            ],
+          },
+          null,
+          2,
+        ),
+        "utf8",
+      );
+      publishEstimate({ draftPath, outputPath: outPath, requestPath: reqPath, cwd: ws2 });
+      fs.writeFileSync(
+        path.join(m2, "00-session-state.json"),
+        JSON.stringify({ current_step: 3, steps: { "2": { status: "complete" } } }),
+        "utf8",
+      );
+      const step2Ok = validateStepCompletionReceipt({ workspace: ws2, projectName: project, track: "bicep", stepId: "2" });
+      assert.equal(step2Ok.complete, true, JSON.stringify(step2Ok));
+    } finally {
+      fs.rmSync(ws2, { recursive: true, force: true });
+    }
+
+    // Step 3.5 Governance receipt MUST require both 04-governance-constraints.md AND 04-governance-constraints.json
+    fs.writeFileSync(
+      path.join(metaDir, "00-session-state.json"),
+      JSON.stringify({ current_step: 4, steps: { "3_5": { status: "complete" } } }),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(ws, "agent-output", project, "04-governance-constraints.md"), "# Governance\n", "utf8");
+    const step35MissingJson = validateStepCompletionReceipt({ workspace: ws, projectName: project, track: "bicep", stepId: "3_5" });
+    assert.equal(step35MissingJson.complete, false);
+    fs.writeFileSync(path.join(contractsDir, "04-governance-constraints.json"), '{"discovery_status":"COMPLETE"}\n', "utf8");
+    const step35Valid = validateStepCompletionReceipt({ workspace: ws, projectName: project, track: "bicep", stepId: "3_5" });
+    assert.equal(step35Valid.complete, true, JSON.stringify(step35Valid));
+    assert.ok(step35Valid.artifactHashes[`agent-output/${project}/contracts/04-governance-constraints.json`]);
 
     // Step 5 receipt requires project-root 05-iac-handoff.json (contracts-only is rejected)
     fs.writeFileSync(
