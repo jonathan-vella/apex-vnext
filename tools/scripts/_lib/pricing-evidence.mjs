@@ -464,11 +464,8 @@ export function prepareQueriesBatch({
       throw new Error("Each batch query entry requires a non-empty call_id");
     if (!item.query || typeof item.query !== "object" || Array.isArray(item.query))
       throw new Error(`Batch query '${item.call_id}' requires a query object`);
-    const { canonicalFilter, dispatchParameters } = buildCanonicalDispatchParameters(item.query);
-    const canonicalQuery = Object.hasOwn(item.query, "filter")
-      ? { ...item.query, filter: canonicalFilter }
-      : item.query;
-    return { ...item, query: canonicalQuery, dispatch_parameters: dispatchParameters };
+    const { dispatchParameters } = buildCanonicalDispatchParameters(item.query);
+    return { ...item, dispatch_parameters: dispatchParameters };
   });
   const seenCallIds = new Set();
   const seenQueryHashes = new Set();
@@ -828,7 +825,14 @@ function matchesPricingQuery(content, toolArgs, query, { requireArgs = false } =
   if (query.filter) {
     const normFilter = (s) => String(s).trim().replace(/\s+/g, " ").toLowerCase();
     if (filterLower) {
-      if (normFilter(filterStr) !== normFilter(query.filter)) return false;
+      let canonicalFilterLower = null;
+      try {
+        canonicalFilterLower = normFilter(buildCanonicalDispatchParameters(query).canonicalFilter);
+      } catch {
+        canonicalFilterLower = null;
+      }
+      const actualLower = normFilter(filterStr);
+      if (actualLower !== normFilter(query.filter) && actualLower !== canonicalFilterLower) return false;
     } else if (requireArgs) {
       return false;
     }

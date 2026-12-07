@@ -1623,7 +1623,11 @@ function validateLinkedPricing(estimate, options, errors, quote = false) {
   const used = new Set();
   const seen = new Set();
   const aggregateTierGroups = new Set();
-  for (const resource of estimate.resources ?? []) {
+  for (const resource of Array.isArray(estimate.resources) ? estimate.resources : []) {
+    if (!resource || typeof resource !== "object") {
+      errors.push("Missing, duplicate or unrequested pricing resource");
+      continue;
+    }
     const input = request.lines.find(
       (line) =>
         line.name === resource.name &&
@@ -1796,18 +1800,30 @@ function validateLinkedPricing(estimate, options, errors, quote = false) {
           throw new Error("Ambiguous native product/meter applicability; request must select exact product/meter");
         const allBands = catalog.meters.filter((row) => identity(row) === identity(first));
         if (allBands.length !== selected.length) throw new Error("All evidenced tier bands must be selected");
-        const conflictingSkipped = (catalog.skippedRawRows ?? []).some(
-          (rawRow) =>
-            (rawRow?.type ?? rawRow?.priceType) === expectedPriceType &&
-            rawRow?.serviceName === first.serviceName &&
-            rawRow?.productName === first.productName &&
-            rawRow?.skuName === first.skuName &&
-            rawRow?.meterName === first.meterName &&
-            (rawRow?.armRegionName ?? rawRow?.region) === first.armRegionName,
-        );
+        const conflictingSkipped = (catalog.skippedRawRows ?? []).some((rawRow) => {
+          if (!rawRow || typeof rawRow !== "object") return false;
+          const rowType = rawRow.type ?? rawRow.priceType;
+          const rowRegion = rawRow.armRegionName ?? rawRow.region;
+          if (rowType !== expectedPriceType || rowRegion !== first.armRegionName) return false;
+          const exactSameMeter =
+            rawRow.serviceName === first.serviceName &&
+            rawRow.productName === first.productName &&
+            rawRow.skuName === first.skuName &&
+            rawRow.meterName === first.meterName;
+          if (exactSameMeter) return true;
+          const potentiallyApplicable =
+            !companionBandwidth &&
+            serviceMatchesLine(rawRow, input.service_name) &&
+            skuMatchesNative(input.sku, rawRow, input.service_name) &&
+            rawRow.unitOfMeasure === first.unitOfMeasure &&
+            (!input.product_name || rawRow.productName === input.product_name) &&
+            meterMatchesRequest(input.meter_name, rawRow.meterName) &&
+            (!applicableUsage?.meter_name || rawRow.meterName === applicableUsage.meter_name);
+          return potentiallyApplicable;
+        });
         if (conflictingSkipped) {
           throw new Error(
-            "Selected meter has additional unparsed/missing-tier rows in MCP evidence; use direct Retail API fallback",
+            "Selected meter has additional unparsed/missing-tier or potentially applicable rows in MCP evidence; supply exact product/meter selectors or use direct Retail API fallback",
           );
         }
         const duplicateKey = `${identity(first)}|${component.usage_index ?? 0}|${component.usage_dimension ?? "amount"}`;
@@ -1924,7 +1940,10 @@ function validateLinkedPricing(estimate, options, errors, quote = false) {
             component.usage_scope === "per-instance";
           if (!implicitHourly && !implicitMonthly) throw new Error("Calculation lacks exact request usage coverage");
         }
-        const isHourlyUnit = conversion.usage_unit === "hours" || /^(1\s*\/?\s*)?hours?$/i.test(first.unitOfMeasure);
+        const isCapacityUnitHour = conversion.usage_unit === "cu_hours" || dimension === "cu_hours";
+        const isHourlyUnit =
+          !isCapacityUnitHour &&
+          (conversion.usage_unit === "hours" || /^(1\s*\/?\s*)?hours?$/i.test(first.unitOfMeasure));
         const declaredHours = declared && isHourlyUnit ? amount : undefined;
         if (
           declaredHours !== undefined &&
@@ -2583,12 +2602,15 @@ function publishLocked(options) {
     }
   }
 
+  const validResources = Array.isArray(estimate.resources)
+    ? estimate.resources.filter((r) => r && typeof r === "object")
+    : [];
   const isCandidateMode = estimate.request_snapshot?.mode === "candidate_sets";
   if (isCandidateMode) {
     estimate.monthly_total = 0;
     estimate.yearly_total = 0;
   } else if (estimate.status === "COMPLETE") {
-    const sum = round6(estimate.resources.reduce((acc, r) => acc + Number(r.monthly_cost ?? 0), 0));
+    const sum = round6(validResources.reduce((acc, r) => acc + Number(r.monthly_cost ?? 0), 0));
     estimate.monthly_total = sum;
     estimate.yearly_total = round6(sum * 12);
   } else {
@@ -2598,14 +2620,14 @@ function publishLocked(options) {
 
   let manifest = null;
   let manifestSnapshot = null;
-  if (manifestPath && estimate.status === "COMPLETE") {
+  if (manifestPath && estimate.status === "COMPLETE" && calcErrors.length === 0) {
     if (estimate.currency !== "USD") throw new Error("USD manifest writeback requires USD evidence");
     manifestSnapshot = readSnapshot(manifestPath);
     snapshots.push(manifestSnapshot);
     manifest = JSON.parse(manifestSnapshot.bytes);
     const serviceIds = new Set((manifest.services ?? []).map((s) => s.id));
     const totalsByService = new Map();
-    for (const res of estimate.resources ?? []) {
+    for (const res of validResources) {
       const matchedId = matchManifestServiceId(res, serviceIds);
       if (!matchedId) continue;
       totalsByService.set(matchedId, round6((totalsByService.get(matchedId) ?? 0) + Number(res.monthly_cost)));
