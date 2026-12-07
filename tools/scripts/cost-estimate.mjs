@@ -103,7 +103,9 @@ function serviceRecipe(line) {
     return /serverless/i.test(line.sku) ? ["request_units", "storage_gb"] : ["provisioned_ru", "storage_gb"];
   if (service === "nat gateway") return ["hours", "processed_gb"];
   if (service === "firewall") return ["hours", "processed_gb"];
-  if (service === "application gateway") return ["hours", "capacity_units"];
+  if (service === "application gateway") {
+    return /(?:standard|waf)_?v2/i.test(line.sku ?? "") ? ["hours", "cu_hours"] : ["hours", "processed_gb"];
+  }
   if (/^(?:database for )?(?:postgresql|mysql)$/.test(service)) return ["hours", "storage_gb"];
   if (service === "service bus") {
     if (/\bpremium\b/i.test(line.sku)) return null;
@@ -155,6 +157,32 @@ function validateBillableDimensions(line, purpose) {
   const recipe = serviceRecipe(line);
   if (recipe === undefined) return [`${line.name}: unsupported service recipe; explicit billing-input gap`];
   const errors = validateUsageEntry(line.name, line.service_name, line.sku, line.usage);
+  const serviceLower = String(line.service_name ?? "")
+    .toLowerCase()
+    .replace(/^azure /, "");
+  const usageList = Array.isArray(line.usage) ? line.usage : line.usage ? [line.usage] : [];
+  const hasDim = (dim) => usageList.some((entry) => entry?.dimension === dim || Object.hasOwn(entry ?? {}, dim));
+  if (serviceLower === "application gateway" && /(?:standard|waf)_?v2/i.test(line.sku ?? "")) {
+    if (hasDim("processed_gb")) {
+      errors.push(
+        `${line.name}: Application Gateway v2 (${line.sku}) does not have a separate Data Processed (GB) meter; remove 'processed_gb' and bill via 'hours' + 'cu_hours'`,
+      );
+    }
+    if (hasDim("capacity_units") && !hasDim("cu_hours")) {
+      errors.push(
+        `${line.name}: Application Gateway v2 bills Capacity Units per 1/Hour; replace average 'capacity_units' with explicit 'cu_hours' (avg_CUs * hours_per_month, unit: 'cu_hours')`,
+      );
+    }
+  }
+  const isFixedMonthlyDisk =
+    (serviceLower === "managed disks" || /managed disks/i.test(line.product_name ?? "")) &&
+    /^(?:E|P|S)\d+/i.test(String(line.sku ?? "").trim()) &&
+    !/ultra|v2/i.test(`${line.sku ?? ""} ${line.product_name ?? ""}`);
+  if (isFixedMonthlyDisk && hasDim("capacity_gb")) {
+    errors.push(
+      `${line.name}: fixed-size Managed Disk SKU '${line.sku}' is billed flat per 1/Month, not per GB; remove 'capacity_gb' and use months: 1 or omit usage`,
+    );
+  }
   if (!recipe?.length) return errors;
   const usage = Array.isArray(line.usage) ? line.usage : [line.usage];
   for (const dimension of recipe) {
@@ -1310,7 +1338,7 @@ function validateNativeConversion(conversion) {
   const usage = conversion.usage_unit;
   let scale;
   if (native === usage) scale = 1;
-  else if (/^(1\s*\/?\s*)?hours?$/i.test(native) && usage === "hours") scale = 1;
+  else if (/^(1\s*\/?\s*)?hours?$/i.test(native) && ["hours", "cu_hours"].includes(usage)) scale = 1;
   else if (/^1\s*seconds?$/i.test(native) && usage === "vcpu_seconds") scale = 1;
   else if (/^1\s*gi?b\s*seconds?$/i.test(native) && usage === "gib_seconds") scale = 1;
   else if (/^(1\s*\/\s*)?days?$/i.test(native) && usage === "days") scale = 1;
@@ -1492,7 +1520,30 @@ function loadExactEvidence(entries, options, errors) {
           currentTimestamp(page.queried_at, options, filename, errors);
         }
       } else throw new Error("Unsupported evidence schema");
-      const meters = rows.map(normalizeMeter);
+      const isMcpCapture = evidence.schema_version === "pricing-response-evidence-v1";
+      const meters = [];
+      const skippedRawRows = [];
+      for (const rawRow of rows) {
+        if (isMcpCapture) {
+          const rowType = rawRow?.type ?? rawRow?.priceType;
+          if (rowType && rowType !== evidence.query.priceType) {
+            skippedRawRows.push(rawRow);
+            continue;
+          }
+          try {
+            meters.push(normalizeMeter(rawRow));
+          } catch (normErr) {
+            // Only skip non-hourly rows omitting tierMinimumUnits; retain raw row so selected-meter check fails closed if it matches.
+            if (/Missing or invalid native meter tierMinimumUnits/.test(normErr.message)) {
+              skippedRawRows.push(rawRow);
+              continue;
+            }
+            throw normErr;
+          }
+        } else {
+          meters.push(normalizeMeter(rawRow));
+        }
+      }
       if (!meters.length) throw new Error("No meter evidence");
       for (const meter of meters) {
         currentTimestamp(evidence.queried_at ?? evidence.pages[0].queried_at, options, filename, errors);
@@ -1519,7 +1570,13 @@ function loadExactEvidence(entries, options, errors) {
         maxRequestsFor(ledgerInfo.ledger)
       )
         throw new Error("Collection ledger exceeds the shared pricing budget");
-      catalogs.set(filename, { meters, evidence, ledgerInfo, historical: entry.provenance === "historical-import" });
+      catalogs.set(filename, {
+        meters,
+        skippedRawRows,
+        evidence,
+        ledgerInfo,
+        historical: entry.provenance === "historical-import",
+      });
     } catch (error) {
       errors.push(`Evidence: ${error.message}`);
     }
@@ -1739,6 +1796,20 @@ function validateLinkedPricing(estimate, options, errors, quote = false) {
           throw new Error("Ambiguous native product/meter applicability; request must select exact product/meter");
         const allBands = catalog.meters.filter((row) => identity(row) === identity(first));
         if (allBands.length !== selected.length) throw new Error("All evidenced tier bands must be selected");
+        const conflictingSkipped = (catalog.skippedRawRows ?? []).some(
+          (rawRow) =>
+            (rawRow?.type ?? rawRow?.priceType) === expectedPriceType &&
+            rawRow?.serviceName === first.serviceName &&
+            rawRow?.productName === first.productName &&
+            rawRow?.skuName === first.skuName &&
+            rawRow?.meterName === first.meterName &&
+            (rawRow?.armRegionName ?? rawRow?.region) === first.armRegionName,
+        );
+        if (conflictingSkipped) {
+          throw new Error(
+            "Selected meter has additional unparsed/missing-tier rows in MCP evidence; use direct Retail API fallback",
+          );
+        }
         const duplicateKey = `${identity(first)}|${component.usage_index ?? 0}|${component.usage_dimension ?? "amount"}`;
         if (duplicated.has(duplicateKey)) throw new Error("Duplicate representations would double count a meter");
         duplicated.add(duplicateKey);
@@ -2474,15 +2545,41 @@ function publishLocked(options) {
     if (readSnapshot(draftPath).sha256 === draftSnapshot.sha256) fs.unlinkSync(draftPath);
     return { estimate, summary: buildCompactSummary(estimate, outputPath, cwd) };
   }
-  for (const res of estimate.resources ?? []) {
-    if (Array.isArray(res.components) || res.unit_of_measure || res.tier_bands) {
-      res.calculation_basis = structuredClone(res);
-      res.monthly_cost = calculateLineCost(res);
-      delete res.components;
-      delete res.unit_of_measure;
-      delete res.tier_bands;
-    } else if (res.monthly_cost !== null && res.monthly_cost !== undefined) {
-      res.monthly_cost = round6(res.monthly_cost);
+  const calcErrors = [];
+  if (Array.isArray(estimate.resources)) {
+    for (const [rIdx, res] of estimate.resources.entries()) {
+      const label = res?.name ?? `resources[${rIdx}]`;
+      if (!res || typeof res !== "object") {
+        calcErrors.push(`${label}: resource entry must be an object`);
+        continue;
+      }
+      if (Array.isArray(res.components) || res.unit_of_measure || res.tier_bands) {
+        res.calculation_basis = structuredClone(res);
+        if (Array.isArray(res.components) && res.components.length > 0) {
+          let lineTotal = 0;
+          let lineFailed = false;
+          for (const [cIdx, comp] of res.components.entries()) {
+            try {
+              lineTotal += computeComponentCost(comp, res.quantity ?? 1);
+            } catch (err) {
+              lineFailed = true;
+              calcErrors.push(`${label}.components[${cIdx}]: ${err.message}`);
+            }
+          }
+          if (!lineFailed) res.monthly_cost = round6(lineTotal);
+        } else {
+          try {
+            res.monthly_cost = calculateLineCost(res);
+          } catch (err) {
+            calcErrors.push(`${label}: ${err.message}`);
+          }
+        }
+        delete res.components;
+        delete res.unit_of_measure;
+        delete res.tier_bands;
+      } else if (res.monthly_cost !== null && res.monthly_cost !== undefined) {
+        res.monthly_cost = round6(res.monthly_cost);
+      }
     }
   }
 
@@ -2521,8 +2618,9 @@ function publishLocked(options) {
   }
 
   const validation = validateEstimate(estimate, { ...options, cwd, snapshots, legacyAudit: false });
-  if (!validation.ok) {
-    throw new Error(`Estimate validation failed: ${validation.errors.join("; ")}`);
+  const combinedErrors = [...calcErrors, ...(validation.ok ? [] : validation.errors)];
+  if (combinedErrors.length > 0) {
+    throw new Error(`Estimate validation failed: ${combinedErrors.join("; ")}`);
   }
 
   const staged = [];
