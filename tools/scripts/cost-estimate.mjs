@@ -1378,7 +1378,7 @@ function validateNativeConversion(conversion) {
     scale = 1;
   else if (
     /^(1\s*)?GB(\s*\/\s*Month)?$/.test(native) &&
-    ["GB", "capacity_gb", "storage_gb", "vault_storage_gb", "ingress_gb", "egress_gb", "processed_gb"].includes(usage)
+    ["GB", "capacity_gb", "storage_gb", "vault_storage_gb", "ingress_gb", "egress_gb", "processed_gb", "ingested_gb"].includes(usage)
   )
     scale = 1;
   else if (/^(1\s*)?TB(\s*\/\s*Month)?$/.test(native) && ["TB", "capacity_tb"].includes(usage)) scale = 1;
