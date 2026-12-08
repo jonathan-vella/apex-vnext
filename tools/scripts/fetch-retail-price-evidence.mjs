@@ -702,11 +702,30 @@ export async function fetchRetailEvidence(request, fetcher = fetch, options = {}
     return evidence;
   } catch (cause) {
     evidence.status = "FAILED";
+    let priorCompletedDirect = null;
+    try {
+      const targetQueryHash = digestObject({ ...request.query, page_url: initial.href });
+      priorCompletedDirect =
+        sharedLedger?.attempts?.find(
+          (attempt) =>
+            attempt.source === "direct" &&
+            attempt.state === "completed" &&
+            attempt.query_hash === targetQueryHash &&
+            attempt.request_binding_path !== requestBinding,
+        ) ?? null;
+    } catch {
+      priorCompletedDirect = null;
+    }
+    const historicalImportHint =
+      stage === "reservation" && priorCompletedDirect
+        ? `Identical direct query already completed under a prior request binding (call_id: '${priorCompletedDirect.call_id}'). Reuse the existing completed retail-price-evidence-v1 file from that prior run with provenance: "historical-import" in estimate.evidence[] instead of re-fetching.`
+        : null;
     evidence.failure = {
-      code: "RETAIL_EVIDENCE_FAILED",
+      code: historicalImportHint ? "PRIOR_DIRECT_EVIDENCE_EXISTS" : "RETAIL_EVIDENCE_FAILED",
       stage,
       ...(cause?.code ? { os_error_code: String(cause.code) } : {}),
-      diagnostic: "Direct pricing request failed; inspect preserved evidence locally",
+      diagnostic: historicalImportHint ?? "Direct pricing request failed; inspect preserved evidence locally",
+      ...(priorCompletedDirect ? { prior_call_id: priorCompletedDirect.call_id } : {}),
     };
     evidence.ledger_counts = withLedger(output, (ledger) => {
       evidence.requests_used = ledger.attempts.filter((attempt) => {
@@ -720,7 +739,9 @@ export async function fetchRetailEvidence(request, fetcher = fetch, options = {}
     if (!existsSync(failurePath)) writeExclusive(failurePath, `${JSON.stringify(evidence, null, 2)}\n`);
     const httpStatus = evidence.attempts.at(-1)?.http_status;
     const error = new Error(
-      `Retail evidence failed at ${stage}${Number.isInteger(httpStatus) ? ` (HTTP ${httpStatus})` : ""}`,
+      historicalImportHint
+        ? `Retail evidence failed at ${stage}: ${historicalImportHint}`
+        : `Retail evidence failed at ${stage}${Number.isInteger(httpStatus) ? ` (HTTP ${httpStatus})` : ""}`,
     );
     error.cause = { code: cause.code ?? "RETAIL_REQUEST_FAILED" };
     error.result = evidence;
