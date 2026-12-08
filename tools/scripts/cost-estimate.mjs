@@ -1809,9 +1809,12 @@ function validateLinkedPricing(estimate, options, errors, quote = false) {
         const first = selected[0];
         if (selected.some((row) => identity(row) !== identity(first)))
           throw new Error("Tier rows have incompatible native identities");
-        if (input.product_name && input.product_name !== first.productName)
+        const usageEntriesEarly = Array.isArray(input.usage) ? input.usage : input.usage ? [input.usage] : [];
+        const applicableUsageEarly = usageEntriesEarly[usageEntriesEarly.length === 1 ? 0 : component.usage_index];
+        const isCompanionBw = isCompanionBandwidthEgress(input, component, applicableUsageEarly, first);
+        if (!isCompanionBw && input.product_name && input.product_name !== first.productName)
           throw new Error("Selected native product contradicts request");
-        if (input.meter_name && input.meter_name !== first.meterName)
+        if (!isCompanionBw && input.meter_name && input.meter_name !== first.meterName)
           throw new Error("Selected native meter contradicts request");
         for (const [field, native] of [
           ["sku_name", "skuName"],

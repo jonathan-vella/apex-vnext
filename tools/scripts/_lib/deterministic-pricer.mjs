@@ -217,7 +217,7 @@ export function planCatalogQueries(normalizedLines, currency, queryOverrides = [
     }
 
     const specs = lineUsageSpecs(line);
-    if (specs.some((s) => s.dimension === "egress_gb")) {
+    if (specs.some((s) => s.dimension === "egress_gb") && usesCompanionBandwidthForEgress(line)) {
       add({ serviceName: "Bandwidth", armRegionName: region, currencyCode: currency, priceType: "Consumption" });
     }
   }
@@ -228,13 +228,28 @@ export function planCatalogQueries(normalizedLines, currency, queryOverrides = [
   return [...planned.values()];
 }
 
+function isPrivateLinkLine(line) {
+  const lineGroup = normalizeQueryGroupService(line.service_name);
+  return (
+    /private\s*(?:link|endpoint)/i.test(`${line.service_name ?? ""} ${line.product_name ?? ""}`) ||
+    (lineGroup === "Virtual Network" && /private\s*(?:link|endpoint)/i.test(String(line.name ?? "")))
+  );
+}
+
+function usesCompanionBandwidthForEgress(line) {
+  if (isPrivateLinkLine(line)) return false;
+  const lineGroup = normalizeQueryGroupService(line.service_name);
+  if (lineGroup === "Virtual Network" && /peering/i.test(`${line.product_name ?? ""} ${line.meter_name ?? ""} ${line.name ?? ""}`)) {
+    return false;
+  }
+  return true;
+}
+
 function matchMetersForSpec(line, spec, allCatalogEntries) {
   const expectedPriceType = line.commitment?.type === "reservation" ? "Reservation" : "Consumption";
   const lineGroup = normalizeQueryGroupService(line.service_name);
-  const isPrivateLink =
-    /private\s*(?:link|endpoint)/i.test(`${line.service_name ?? ""} ${line.product_name ?? ""}`) ||
-    (lineGroup === "Virtual Network" && /private\s*(?:link|endpoint)/i.test(String(line.name ?? "")));
-  const companionBandwidth = spec.dimension === "egress_gb" && !isPrivateLink && lineGroup !== "Virtual Network";
+  const isPrivateLink = isPrivateLinkLine(line);
+  const companionBandwidth = spec.dimension === "egress_gb" && usesCompanionBandwidthForEgress(line);
   const allowSpot = /\bspot\b/i.test(`${line.sku ?? ""} ${line.name ?? ""}`);
   const allowDevTest = /\bdev\/?test\b/i.test(`${line.sku ?? ""} ${line.name ?? ""}`);
   const osLower = typeof line.operating_system === "string" ? line.operating_system.trim().toLowerCase() : null;

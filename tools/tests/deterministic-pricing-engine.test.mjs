@@ -772,6 +772,8 @@ test("matcher routes Private Link egress_gb to Private Link, supports Log Analyt
   assert.equal(cat.ok, true, JSON.stringify(cat));
   assert.equal(cat.unresolved.length, 0, JSON.stringify(cat.unresolved));
   assert.equal(cat.needs_selection.length, 0, JSON.stringify(cat.needs_selection));
+  // Private Link egress_gb must NOT plan an unused Bandwidth query (only 3 queries: Private Link, Azure DNS, Log Analytics)
+  assert.equal(cat.queries_planned, 3);
   const peEgress = cat.matched.find((m) => m.line_name === "private-endpoints" && m.dimension === "egress_gb");
   assert.equal(peEgress?.meter_id, "m-pe-egress");
   const laMatch = cat.matched.find((m) => m.line_name === "log-analytics" && m.dimension === "ingested_gb");
@@ -780,4 +782,39 @@ test("matcher routes Private Link egress_gb to Private Link, supports Log Analyt
   const pub = buildAndPublishEstimate({ requestPath: reqPath, cwd: dir });
   assert.equal(pub.estimate.status, "COMPLETE");
   assert.equal(pub.estimate.resources.length, 3);
+
+  // Public IP (Virtual Network / IP Addresses) with egress_gb MUST still plan Bandwidth and match Bandwidth egress
+  const pipReqPath = path.join(metaDir, "cost-pip-egress.json");
+  fs.writeFileSync(
+    pipReqPath,
+    JSON.stringify({
+      project_name: "fulcrum",
+      region: "swedencentral",
+      currency: "USD",
+      output_path: "agent-output/fulcrum/contracts/02-cost-estimate-pip.json",
+      resource_list: [
+        {
+          name: "public-ips",
+          service_name: "Virtual Network",
+          product_name: "IP Addresses",
+          sku: "Standard",
+          region: "swedencentral",
+          quantity: 1,
+          usage: [
+            { dimension: "hours", amount: 730, unit: "hours", scope: "per-instance" },
+            { dimension: "egress_gb", amount: 10, unit: "GB", scope: "aggregate" },
+          ],
+        },
+      ],
+    }),
+    "utf8",
+  );
+  const pipCat = await fetchCatalogForRequest({ requestPath: pipReqPath, cacheDir, fetcher: makeMockFetcher(items), cwd: dir });
+  assert.equal(pipCat.ok, true, JSON.stringify(pipCat));
+  assert.equal(pipCat.queries_planned, 2); // IP Addresses + Bandwidth
+  assert.equal(pipCat.unresolved.length, 0);
+  const pipEgress = pipCat.matched.find((m) => m.line_name === "public-ips" && m.dimension === "egress_gb");
+  assert.equal(pipEgress?.meter_id, "m-bw");
+  const pipPub = buildAndPublishEstimate({ requestPath: pipReqPath, cwd: dir });
+  assert.equal(pipPub.estimate.status, "COMPLETE");
 });
