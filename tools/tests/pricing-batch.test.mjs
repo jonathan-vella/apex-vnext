@@ -1845,7 +1845,132 @@ test("validateEstimate honors request_snapshot.budget_tier=portfolio and fetchRe
         { cwd: dir },
       ),
     (err) =>
-      /historical-import/i.test(err.message) &&
-      err.result?.failure?.code === "PRIOR_DIRECT_EVIDENCE_EXISTS",
+      /with provenance: "historical-import"/i.test(err.message) &&
+      err.result?.failure?.code === "PRIOR_DIRECT_EVIDENCE_EXISTS" &&
+      Boolean(err.result?.failure?.prior_call_id) &&
+      err.result?.failure?.prior_evidence_path?.endsWith("fb1.json"),
+  );
+
+  // 3. Same-input versioned retry (only output_path changed) recommends direct reuse WITHOUT historical-import
+  const req3 = path.join(metaDir, "02-cost-estimate-request-r3.json");
+  const out3 = path.join(contractsDir, "02-cost-estimate-r3.json");
+  const req1Obj = JSON.parse(fs.readFileSync(req1, "utf8"));
+  fs.writeFileSync(req3, JSON.stringify({ ...req1Obj, output_path: "agent-output/demo/contracts/02-cost-estimate-r3.json" }), "utf8");
+  const q3 = {
+    ...qApp,
+    filter: "serviceName eq 'Azure App Service' and armRegionName eq 'swedencentral' and priceType eq 'Consumption'",
+  };
+  const prep3 = executePricingQueryBatch({
+    requestPath: req3,
+    outputPath: out3,
+    items: [{ callId: "q3-empty", query: q3 }],
+    cwd: dir,
+  });
+  const now3 = new Date().toISOString();
+  writeEventsJsonl(eventsDir, [
+    {
+      type: "tool.execution_start",
+      timestamp: now3,
+      data: {
+        toolCallId: "nat-h3",
+        toolName: "apex-azure-mcp-pricing",
+        arguments: { command: "pricing_get", parameters: prep3.prepared[0].dispatch_parameters },
+      },
+    },
+    {
+      type: "tool.execution_complete",
+      timestamp: now3,
+      data: { toolCallId: "nat-h3", result: { content: JSON.stringify({ status: 200, results: { prices: [] } }) } },
+    },
+  ]);
+  const cap3 = captureMcpResponsesBatch({
+    output: out3,
+    events_dir: eventsDir,
+    items: [{ call_id: "q3-empty", native_call_id: "nat-h3", query: q3 }],
+    cwd: dir,
+  });
+  assert.equal(cap3.ok, true);
+  const ev3Rel = (cap3.captured[0].evidence_path ?? cap3.captured[0].evidence?.evidence_path).replaceAll("\\", "/");
+  const fb3Out = path.join(contractsDir, "pricing-evidence", "fb3.json");
+
+  await assert.rejects(
+    () =>
+      fetchRetailEvidence(
+        {
+          query: qApp,
+          budget_tier: "portfolio",
+          remaining_requests: 35,
+          output_path: fb3Out,
+          mcp_failure: {
+            kind: "empty_result",
+            recorded_at: new Date().toISOString(),
+            attempts: [{ evidence_path: ev3Rel }],
+          },
+        },
+        async () => ({ ok: true, status: 200, arrayBuffer: async () => Buffer.from(mockRetailPage, "utf8") }),
+        { cwd: dir },
+      ),
+    (err) =>
+      /without provenance: "historical-import"/i.test(err.message) &&
+      err.result?.failure?.code === "PRIOR_DIRECT_EVIDENCE_EXISTS" &&
+      err.result?.failure?.prior_evidence_path?.endsWith("fb1.json"),
+  );
+
+  // 4. Standalone CLI main() forwards diagnostic, prior_call_id, and prior_evidence_path
+  const { main: fetchMain } = await import("../scripts/fetch-retail-price-evidence.mjs");
+  const cliReqPath = path.join(contractsDir, "pricing-evidence", "fb3-cli-req.json");
+  const cliOutPath = path.join(contractsDir, "pricing-evidence", "fb3-cli-out.json");
+  fs.writeFileSync(
+    cliReqPath,
+    JSON.stringify({
+      query: qApp,
+      budget_tier: "portfolio",
+      remaining_requests: 35,
+      output_path: cliOutPath,
+      mcp_failure: { kind: "empty_result", recorded_at: new Date().toISOString(), attempts: [{ evidence_path: ev3Rel }] },
+    }),
+    "utf8",
+  );
+  const origErr = console.error;
+  const origCwd = process.cwd();
+  let cliStderr = "";
+  console.error = (msg) => {
+    cliStderr += String(msg);
+  };
+  try {
+    process.chdir(dir);
+    const code = await fetchMain(["--request", cliReqPath, "--output", cliOutPath]);
+    assert.equal(code, 1);
+  } finally {
+    process.chdir(origCwd);
+    console.error = origErr;
+  }
+  const cliJson = JSON.parse(cliStderr);
+  assert.equal(cliJson.code, "PRIOR_DIRECT_EVIDENCE_EXISTS");
+  assert.ok(cliJson.prior_call_id);
+  assert.ok(cliJson.prior_evidence_path?.endsWith("fb1.json"));
+  assert.match(cliJson.diagnostic, /without provenance: "historical-import"/i);
+
+  // 5. If no COMPLETE bundle exists on disk, do NOT emit PRIOR_DIRECT_EVIDENCE_EXISTS
+  fs.unlinkSync(fb1Out);
+  const fb4Out = path.join(contractsDir, "pricing-evidence", "fb4.json");
+  await assert.rejects(
+    () =>
+      fetchRetailEvidence(
+        {
+          query: qApp,
+          budget_tier: "portfolio",
+          remaining_requests: 35,
+          output_path: fb4Out,
+          mcp_failure: {
+            kind: "empty_result",
+            recorded_at: new Date().toISOString(),
+            attempts: [{ evidence_path: ev3Rel }],
+          },
+        },
+        async () => ({ ok: true, status: 200, arrayBuffer: async () => Buffer.from(mockRetailPage, "utf8") }),
+        { cwd: dir },
+      ),
+    (err) => err.result?.failure?.code === "RETAIL_EVIDENCE_FAILED" && !err.result?.failure?.prior_evidence_path,
   );
 });
