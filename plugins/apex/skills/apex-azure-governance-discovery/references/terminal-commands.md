@@ -14,10 +14,12 @@ Prefer `apex-mcp/apex_governance(action="discover")`:
 apex_governance({
   "workspace": "<absolute-workspace-path>",
   "action": "discover",
-  "project": "{project}",
-  "subscription": "{subscription-id}",
-  "out": "agent-output/{project}/04-governance-constraints.json",
-  "arch": "agent-output/{project}/02-architecture-assessment.md"
+  "args": [
+    "--project", "{project}",
+    "--subscription", "{subscription-id}",
+    "--out", "agent-output/{project}/04-governance-constraints.json",
+    "--arch", "agent-output/{project}/02-architecture-assessment.md"
+  ]
 })
 ```
 

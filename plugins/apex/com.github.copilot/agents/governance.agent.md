@@ -150,11 +150,12 @@ envelope, verified signature, valid exemptions, timezone-aware timestamp, positi
 An unchanged accepted gate needs no repeated question.
 
 - Explicit Refresh Governance/re-run/rediscover, TTL expiry or signature drift forces live
-  `apex_governance(action="discover", refresh=true)`; do not short-circuit through baseline/cache or reuse old confirmations.
+  `apex_governance(action="discover", args=[..., "--refresh"])`; do not short-circuit through baseline/cache or reuse old confirmations.
 - If only review is stale/missing, reuse valid discovery, but review may run only within its existing
   allowance. Exhausted review budget returns to the interactive parent for owner resolution.
-- Otherwise inspect any committed subscription baseline when present via `apex_governance` (never
-  hardcode repo-local `.github/data/` paths).
+- Otherwise inspect any committed subscription baseline entry, when present, using the bundled
+  `python3 "$PLUGIN_ROOT/server/python/governance_baseline.py"` helper (resolving `PLUGIN_ROOT` via
+  `apex_health` `roots.pluginRoot`; never hardcode repo-local `.github/data/` paths).
   Read the complete subscription entry for comparison, including every Tags-category finding;
   a single selector can miss Deny/Modify tag spelling drift.
   A missing entry is not a blocker for live discovery and must not be fabricated.
@@ -175,14 +176,16 @@ Run directly via `apex-mcp/apex_governance` with the confirmed subscription, inc
 apex_governance({
   "workspace": "<absolute-workspace-path>",
   "action": "discover",
-  "project": "<project>",
-  "subscription": "<confirmed-subscription-id>",
-  "out": "agent-output/<project>/04-governance-constraints.json",
-  "arch": "agent-output/<project>/02-architecture-assessment.md"
+  "args": [
+    "--project", "<project>",
+    "--subscription", "<confirmed-subscription-id>",
+    "--out", "agent-output/<project>/04-governance-constraints.json",
+    "--arch", "agent-output/<project>/02-architecture-assessment.md"
+  ]
 })
 ```
 
-Pass `"refresh": true` when required. Defender auto-assignments are included by default.
+Append `"--refresh"` to `args` when required. Defender auto-assignments are included by default.
 Legacy `--exclude-defender-auto` requires explicit filtered-coverage scope and is not full coverage.
 Use [discovery output rules](../../skills/apex-azure-governance-discovery/references/discover-output.md).
 Read the returned JSON status payload; the rendered preview is user-facing, not bulk model input.
@@ -214,7 +217,9 @@ Before authoring, form a compact structured outline; use context compression onl
 
 1. Preserve the generated preview's populated H2s/tables and fill only annotations; otherwise use
    the full canonical template. Use editing tools, not shell content writes.
-2. Validate generated JSON and its schema/contract via `apex_governance(action="validate_snapshot")`. Do not regenerate JSON manually.
+2. Validate generated JSON and its schema/contract via
+   `apex_governance(action="validate_snapshot", args=["--validate-only", "--project", "<project>", "--subscription", "<confirmed-subscription-id>", "--out", "agent-output/<project>/04-governance-constraints.json"])`.
+   Do not regenerate JSON manually.
    Add only authorized architecture mappings, resolutions or structured override annotations;
    deterministic extraction defects return to their code owner and regenerated evidence.
 3. Compare `network_constraints` with Architect VNet/CIDR/subnet/NSG/route/public-IP decisions.

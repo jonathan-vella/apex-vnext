@@ -104,8 +104,6 @@ export function validateBuiltPlugins({ builtDir = DEFAULT_BUILT } = {}) {
           const text = fs.readFileSync(skillMd, "utf8");
           const m = /^---\n[\s\S]*?^name:\s*["']?([a-z0-9-]+)["']?\s*$/m.exec(text);
           check(Boolean(m && m[1] === sd.name), `${pluginName}/skills/${sd.name}/SKILL.md frontmatter name must match directory "${sd.name}"`);
-          check(!/\b(?:python3?|node)\s+\.github\/skills\//i.test(text), `${pluginName}/skills/${sd.name}/SKILL.md invokes repo-local .github/skills/ script (use apex-mcp tool or $PLUGIN_ROOT/skills/...)`);
-          check(!/\b(?:python3?|node)\s+tools\/scripts\//i.test(text), `${pluginName}/skills/${sd.name}/SKILL.md invokes repo-local tools/scripts/ command (use apex-mcp tool)`);
         }
       }
     }
@@ -449,10 +447,20 @@ export function validateBuiltPlugins({ builtDir = DEFAULT_BUILT } = {}) {
       }
       return out;
     };
+    // The 3 hashed review-contract files are pinned by validate-challenger-findings.mjs SHA checks.
+    const HASHED_REVIEW_CONTRACTS = new Set([
+      "skills/apex-azure-defaults/references/one-shot-review.md",
+      "skills/apex-azure-defaults/references/adversarial-checklists.md",
+      "skills/apex-azure-defaults/references/adversarial-review-protocol.md",
+    ]);
     for (const f of walkSkillsMd(apexSkillsDir)) {
       const rel = path.relative(coreDir, f).replaceAll("\\", "/");
       const raw = fs.readFileSync(f, "utf8");
       check(!/(?<!apex-)azure-mcp\/[a-z0-9_*-]+/.test(raw), `Skill file ${rel} still contains unprefixed azure-mcp/ reference`);
+      if (!HASHED_REVIEW_CONTRACTS.has(rel)) {
+        check(!/\b(?:python3?|node)\s+\.github\/skills\//i.test(raw), `Skill file ${rel} invokes repo-local .github/skills/ script (use apex-mcp tool or $PLUGIN_ROOT/skills/...)`);
+        check(!/\b(?:python3?|node)\s+tools\/scripts\//i.test(raw), `Skill file ${rel} invokes repo-local tools/scripts/ command (use apex-mcp tool or $PLUGIN_ROOT/server/...)`);
+      }
       if (
         rel.endsWith("/SKILL.md") ||
         rel.includes("/references/rules/") ||

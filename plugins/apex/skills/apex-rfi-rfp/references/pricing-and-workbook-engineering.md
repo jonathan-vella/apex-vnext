@@ -18,7 +18,7 @@ Every user-facing Azure retail figure MUST originate from `cost-estimate-subagen
 1. Persist the complete pricing request JSON in `agent-output/{project}/_meta/` and run preflight before dispatch:
 
    ```bash
-   node tools/scripts/cost-estimate.mjs preflight \
+   node "$PLUGIN_ROOT/server/scripts/cost-estimate.mjs" preflight \
      --request agent-output/<project>/_meta/pricing-request.json
    ```
 

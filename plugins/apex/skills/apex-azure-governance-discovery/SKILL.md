@@ -54,8 +54,10 @@ Invoke via `apex-mcp/apex_governance`:
 apex_governance({
   "workspace": "<absolute-workspace-path>",
   "action": "discover",
-  "project": "my-project",
-  "out": "agent-output/my-project/04-governance-constraints.json"
+  "args": [
+    "--project", "my-project",
+    "--out", "agent-output/my-project/04-governance-constraints.json"
+  ]
 })
 ```
 
