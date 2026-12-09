@@ -54,11 +54,9 @@ title/body decision as the approval for that earlier publication.
 
 ## Review Comments And Threads
 
-When asked to inspect or address PR review feedback (including Copilot code-review comments):
-
-1. Fetch unresolved review threads via the active PR review tool or GraphQL (`gh api graphql` querying `repository.pullRequest.reviewThreads` for `id`, `isResolved`, `path`, `line`, and `comments`).
-2. Group unresolved threads by file, verify each comment against the actual code, and apply only the minimal correct fixes in a scoped commit (see [git-commit.md](git-commit.md)).
-3. Run the relevant validation checks, push when authorized, and resolve each addressed thread only after the fix is pushed and verified. Report any intentionally skipped comments with reasoning.
+1. **Inspect (read-only)**: Fetch unresolved review threads via the active PR review tool or GraphQL (`gh api graphql` querying `repository.pullRequest.reviewThreads` for `id`, `isResolved`, `path`, `line`, and `comments`). When the user only asks to inspect or summarize feedback, stop here and report findings without editing files, committing, or resolving threads.
+2. **Address (only when explicitly authorized)**: Group unresolved threads by file, verify each comment against the actual code, and apply only the minimal correct fixes in an authorized scoped commit (see [git-commit.md](git-commit.md)).
+3. **Publish & resolve (only when explicitly authorized)**: Run the relevant validation checks, push when authorized, and resolve each addressed thread only after the fix is pushed and verified (or when the user explicitly authorizes resolving a non-code thread). Report any intentionally skipped comments with reasoning.
 
 ## Checks, Reviews And Merge
 

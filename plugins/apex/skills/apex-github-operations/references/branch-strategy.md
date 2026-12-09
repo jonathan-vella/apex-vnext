@@ -43,6 +43,6 @@ git checkout -b docs/architecture-assessment
 Before committing or creating a PR:
 
 1. **Verify current branch**: `git rev-parse --abbrev-ref HEAD` — refuse `main`, the repository default branch, or detached `HEAD`.
-2. **Verify naming**: confirm the branch name matches the target repo's convention (or a standard prefix above) with lowercase kebab-case slugs.
+2. **Verify naming**: if the target repository defines a branch convention (including ticket-ID casing such as `feature/ABC-123-description`), enforce that convention; otherwise fall back to the standard prefixes above with lowercase kebab-case slugs.
 3. **Verify scope coherence**: confirm staged/committed files belong to one logical change (if a narrow prefix like `docs/` or `infra/` expands into cross-cutting code changes, propose renaming to `feat/` or `fix/`, or splitting branches).
 4. **Never rename implicitly**: if a branch name is invalid or mis-scoped, stop and propose `git branch -m <old> <new>` for user approval.

@@ -85,10 +85,10 @@ For commit-only requests, finish here and report that no push or PR action was p
 1. Verify `origin` (or the explicitly requested remote) targets the intended repository.
 2. Inspect the remote branch tip and all outgoing commits (not just `HEAD`). If the remote branch is new, compare against the verified target base.
 3. Confirm authorization covers this remote, branch, and outgoing history (including updating any open PR). Otherwise ask via `ask_user`.
-4. Push with normal pre-push hooks (do not chain commit and push in a way that skips intervening checks):
+4. Push with normal pre-push hooks (do not chain commit and push in a way that skips intervening checks, and do not pass `-u` / `--set-upstream` unless setting or changing upstream tracking is explicitly approved):
 
    ```sh
-   git push -u origin "<approved-feature-branch>"
+   git push origin "<approved-feature-branch>"
    ```
 
 5. Verify the remote branch tip matches the intended local commit. If push fails, preserve the local commit, report the failure, and stop (rejection never authorizes pull/rebase, force-push, or credential changes).

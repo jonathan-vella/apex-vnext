@@ -58,7 +58,7 @@ Decline does not approve; cancellation stops. Never infer approval from silence.
 - Use Conventional Commits (or the target repository's documented convention) and run normal git hooks.
   Never bypass hooks (`--no-verify`), force-push, amend, reset, rebase, remove files, or modify Git configuration implicitly.
 - Inspect hook results and any generated changes; do not automatically publish or stage additional files. Report failures and the actual local/remote outcome.
-- Prefer `git` and `gh` with `--no-pager` for read commands and native quoting for the active shell (bash or PowerShell; prefer `--body-file` / `git commit -F` for multiline text).
+- Prefer `git` (with `git --no-pager` for read commands) and `gh` (using `GH_PAGER=cat` when `gh` paging needs to be suppressed; `gh` does not accept `--no-pager`), with native quoting for the active shell (bash or PowerShell; prefer `--body-file` / `git commit -F` for multiline text).
   Discover MCP tools only when a required CLI capability is unavailable; never assume a server/tool name or treat MCP as an authentication bypass.
 - Bound command output and inspect large diffs/logs in targeted sections.
   Use `ask_user`, not interactive shell prompts, for missing decisions.
