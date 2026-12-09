@@ -14,11 +14,13 @@ import sys
 from pathlib import Path
 
 import os
+_ROOT = os.environ.get("APEX_PLUGIN_ROOT") or os.environ.get("PLUGIN_ROOT")
 _SCRIPTS = next(p for p in [
-    Path(os.environ["APEX_PLUGIN_ROOT"]) / "skills/apex-python-diagrams/scripts" if os.environ.get("APEX_PLUGIN_ROOT") else None,
+    *( [Path(_ROOT) / "skills/apex-python-diagrams/scripts", Path(_ROOT) / "plugins/apex/skills/apex-python-diagrams/scripts"] if _ROOT else [] ),
     Path.home() / ".copilot/installed-plugins/apex-plugins/apex/skills/apex-python-diagrams/scripts",
+    Path("plugins/apex/skills/apex-python-diagrams/scripts"),
     Path(".github/skills/apex-python-diagrams/scripts"),
-] if p and p.is_dir())
+] if p.is_dir())
 sys.path.insert(0, str(_SCRIPTS.resolve()))
 from dlib import *  # noqa: E402, F403
 ```
@@ -43,11 +45,13 @@ import sys
 from pathlib import Path
 
 import os
+_ROOT = os.environ.get("APEX_PLUGIN_ROOT") or os.environ.get("PLUGIN_ROOT")
 _SCRIPTS = next(p for p in [
-    Path(os.environ["APEX_PLUGIN_ROOT"]) / "skills/apex-python-diagrams/scripts" if os.environ.get("APEX_PLUGIN_ROOT") else None,
+    *( [Path(_ROOT) / "skills/apex-python-diagrams/scripts", Path(_ROOT) / "plugins/apex/skills/apex-python-diagrams/scripts"] if _ROOT else [] ),
     Path.home() / ".copilot/installed-plugins/apex-plugins/apex/skills/apex-python-diagrams/scripts",
+    Path("plugins/apex/skills/apex-python-diagrams/scripts"),
     Path(".github/skills/apex-python-diagrams/scripts"),
-] if p and p.is_dir())
+] if p.is_dir())
 sys.path.insert(0, str(_SCRIPTS.resolve()))
 from dlib import *  # noqa: E402, F403
 
@@ -149,11 +153,13 @@ import sys
 from pathlib import Path
 
 import os
+_ROOT = os.environ.get("APEX_PLUGIN_ROOT") or os.environ.get("PLUGIN_ROOT")
 _SCRIPTS = next(p for p in [
-    Path(os.environ["APEX_PLUGIN_ROOT"]) / "skills/apex-python-diagrams/scripts" if os.environ.get("APEX_PLUGIN_ROOT") else None,
+    *( [Path(_ROOT) / "skills/apex-python-diagrams/scripts", Path(_ROOT) / "plugins/apex/skills/apex-python-diagrams/scripts"] if _ROOT else [] ),
     Path.home() / ".copilot/installed-plugins/apex-plugins/apex/skills/apex-python-diagrams/scripts",
+    Path("plugins/apex/skills/apex-python-diagrams/scripts"),
     Path(".github/skills/apex-python-diagrams/scripts"),
-] if p and p.is_dir())
+] if p.is_dir())
 sys.path.insert(0, str(_SCRIPTS.resolve()))
 from dlib import *  # noqa: E402, F403
 
@@ -236,11 +242,13 @@ import sys
 from pathlib import Path
 
 import os
+_ROOT = os.environ.get("APEX_PLUGIN_ROOT") or os.environ.get("PLUGIN_ROOT")
 _SCRIPTS = next(p for p in [
-    Path(os.environ["APEX_PLUGIN_ROOT"]) / "skills/apex-python-diagrams/scripts" if os.environ.get("APEX_PLUGIN_ROOT") else None,
+    *( [Path(_ROOT) / "skills/apex-python-diagrams/scripts", Path(_ROOT) / "plugins/apex/skills/apex-python-diagrams/scripts"] if _ROOT else [] ),
     Path.home() / ".copilot/installed-plugins/apex-plugins/apex/skills/apex-python-diagrams/scripts",
+    Path("plugins/apex/skills/apex-python-diagrams/scripts"),
     Path(".github/skills/apex-python-diagrams/scripts"),
-] if p and p.is_dir())
+] if p.is_dir())
 sys.path.insert(0, str(_SCRIPTS.resolve()))
 from dlib import *  # noqa: E402, F403
 
@@ -297,11 +305,13 @@ import sys
 from pathlib import Path
 
 import os
+_ROOT = os.environ.get("APEX_PLUGIN_ROOT") or os.environ.get("PLUGIN_ROOT")
 _SCRIPTS = next(p for p in [
-    Path(os.environ["APEX_PLUGIN_ROOT"]) / "skills/apex-python-diagrams/scripts" if os.environ.get("APEX_PLUGIN_ROOT") else None,
+    *( [Path(_ROOT) / "skills/apex-python-diagrams/scripts", Path(_ROOT) / "plugins/apex/skills/apex-python-diagrams/scripts"] if _ROOT else [] ),
     Path.home() / ".copilot/installed-plugins/apex-plugins/apex/skills/apex-python-diagrams/scripts",
+    Path("plugins/apex/skills/apex-python-diagrams/scripts"),
     Path(".github/skills/apex-python-diagrams/scripts"),
-] if p and p.is_dir())
+] if p.is_dir())
 sys.path.insert(0, str(_SCRIPTS.resolve()))
 from dlib import *  # noqa: E402, F403
 
@@ -345,11 +355,13 @@ import sys
 from pathlib import Path
 
 import os
+_ROOT = os.environ.get("APEX_PLUGIN_ROOT") or os.environ.get("PLUGIN_ROOT")
 _SCRIPTS = next(p for p in [
-    Path(os.environ["APEX_PLUGIN_ROOT"]) / "skills/apex-python-diagrams/scripts" if os.environ.get("APEX_PLUGIN_ROOT") else None,
+    *( [Path(_ROOT) / "skills/apex-python-diagrams/scripts", Path(_ROOT) / "plugins/apex/skills/apex-python-diagrams/scripts"] if _ROOT else [] ),
     Path.home() / ".copilot/installed-plugins/apex-plugins/apex/skills/apex-python-diagrams/scripts",
+    Path("plugins/apex/skills/apex-python-diagrams/scripts"),
     Path(".github/skills/apex-python-diagrams/scripts"),
-] if p and p.is_dir())
+] if p.is_dir())
 sys.path.insert(0, str(_SCRIPTS.resolve()))
 from dlib import *  # noqa: E402, F403
 
@@ -414,11 +426,13 @@ import sys
 from pathlib import Path
 
 import os
+_ROOT = os.environ.get("APEX_PLUGIN_ROOT") or os.environ.get("PLUGIN_ROOT")
 _SCRIPTS = next(p for p in [
-    Path(os.environ["APEX_PLUGIN_ROOT"]) / "skills/apex-python-diagrams/scripts" if os.environ.get("APEX_PLUGIN_ROOT") else None,
+    *( [Path(_ROOT) / "skills/apex-python-diagrams/scripts", Path(_ROOT) / "plugins/apex/skills/apex-python-diagrams/scripts"] if _ROOT else [] ),
     Path.home() / ".copilot/installed-plugins/apex-plugins/apex/skills/apex-python-diagrams/scripts",
+    Path("plugins/apex/skills/apex-python-diagrams/scripts"),
     Path(".github/skills/apex-python-diagrams/scripts"),
-] if p and p.is_dir())
+] if p.is_dir())
 sys.path.insert(0, str(_SCRIPTS.resolve()))
 from dlib import *  # noqa: E402, F403
 
@@ -474,11 +488,13 @@ import sys
 from pathlib import Path
 
 import os
+_ROOT = os.environ.get("APEX_PLUGIN_ROOT") or os.environ.get("PLUGIN_ROOT")
 _SCRIPTS = next(p for p in [
-    Path(os.environ["APEX_PLUGIN_ROOT"]) / "skills/apex-python-diagrams/scripts" if os.environ.get("APEX_PLUGIN_ROOT") else None,
+    *( [Path(_ROOT) / "skills/apex-python-diagrams/scripts", Path(_ROOT) / "plugins/apex/skills/apex-python-diagrams/scripts"] if _ROOT else [] ),
     Path.home() / ".copilot/installed-plugins/apex-plugins/apex/skills/apex-python-diagrams/scripts",
+    Path("plugins/apex/skills/apex-python-diagrams/scripts"),
     Path(".github/skills/apex-python-diagrams/scripts"),
-] if p and p.is_dir())
+] if p.is_dir())
 sys.path.insert(0, str(_SCRIPTS.resolve()))
 from dlib import *  # noqa: E402, F403
 
