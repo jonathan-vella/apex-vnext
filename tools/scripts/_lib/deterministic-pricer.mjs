@@ -708,7 +708,7 @@ export function buildAndPublishEstimate({
   };
 
   fs.writeFileSync(draftPath, `${JSON.stringify(draft, null, 2)}\n`, "utf8");
-  return publishEstimate({
+  const published = publishEstimate({
     draftPath,
     outputPath: effectiveOutput,
     requestPath: resolvedRequest,
@@ -717,6 +717,33 @@ export function buildAndPublishEstimate({
     renderMarkdown,
     cwd,
   });
+  // Archive prior FAILED 02-cost-estimate*.json residue in the project root so Gate 2 transition never fails on step2_residue.
+  if (published?.estimate?.status === "COMPLETE") {
+    try {
+      const projRoot = path.resolve(cwd, "agent-output", preflight.normalized.project_name);
+      if (fs.existsSync(projRoot) && fs.statSync(projRoot).isDirectory()) {
+        const archiveDir = path.join(projRoot, "_meta", "archive");
+        for (const entry of fs.readdirSync(projRoot)) {
+          if (!/^02-cost-estimate.*\.json$/i.test(entry)) continue;
+          const candidate = path.join(projRoot, entry);
+          if (path.resolve(candidate) === path.resolve(effectiveOutput)) continue;
+          try {
+            const doc = JSON.parse(fs.readFileSync(candidate, "utf8"));
+            if (doc?.status === "FAILED") {
+              fs.mkdirSync(archiveDir, { recursive: true });
+              const dest = path.join(archiveDir, entry);
+              if (!fs.existsSync(dest)) fs.renameSync(candidate, dest);
+            }
+          } catch {
+            // leave non-JSON or unreadable files untouched
+          }
+        }
+      }
+    } catch {
+      // archiving residue is best-effort
+    }
+  }
+  return published;
 }
 
 function buildComponentFromCandidate(item, chosen, sel, includeExplicitIdentity) {

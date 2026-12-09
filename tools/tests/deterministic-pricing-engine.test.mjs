@@ -815,6 +815,12 @@ test("matcher routes Private Link egress_gb to Private Link, supports Log Analyt
   assert.equal(pipCat.unresolved.length, 0);
   const pipEgress = pipCat.matched.find((m) => m.line_name === "public-ips" && m.dimension === "egress_gb");
   assert.equal(pipEgress?.meter_id, "m-bw");
+  // Prior FAILED 02-cost-estimate*.json in project root is archived into _meta/archive/ on COMPLETE publish
+  const projRoot = path.join(dir, "agent-output", "fulcrum");
+  const failedResidue = path.join(projRoot, "02-cost-estimate-r1.json");
+  fs.writeFileSync(failedResidue, JSON.stringify({ status: "FAILED" }), "utf8");
   const pipPub = buildAndPublishEstimate({ requestPath: pipReqPath, cwd: dir });
   assert.equal(pipPub.estimate.status, "COMPLETE");
+  assert.equal(fs.existsSync(failedResidue), false);
+  assert.equal(fs.existsSync(path.join(projRoot, "_meta", "archive", "02-cost-estimate-r1.json")), true);
 });
