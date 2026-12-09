@@ -465,6 +465,8 @@ export function validateBuiltPlugins({ builtDir = DEFAULT_BUILT } = {}) {
       /\b(?:01-Orchestrator|02-Requirements|03-Architect|04-Design|04g-Governance|05-IaC Planner|06b-Bicep CodeGen|06t-Terraform CodeGen|07b-Bicep Deploy|07t-Terraform Deploy|08-As-Built|09-Diagnose|10-Challenger|11-Context Optimizer|challenger-review-subagent|(?:bicep|terraform)-(?:validate|whatif|plan)-subagent|0[1-9][bgst]?-[a-z-]+\.agent\.md)\b/i;
     const BARE_APEX_RECALL_RE =
       /\bapex-recall\s+(?:init|status|show|handoff|decide|decisions|finding|checkpoint|transition|start-step|complete-step|review-audit|policy-source|check-gate|recover-state|sync-readme|import-legacy)\b/;
+    const HYBRID_MCP_BASH_RE =
+      /(?:apex_session\([^)\n]*\)[ \t]+(?:[<a-zA-Z0-9_{]|--)|\b\|[ \t]*apex_session\b|\bapex_session\([^)\n]*\)[ \t]*\|)/;
     for (const f of walkSkillsMd(apexSkillsDir)) {
       const rel = path.relative(coreDir, f).replaceAll("\\", "/");
       const raw = fs.readFileSync(f, "utf8");
@@ -474,14 +476,48 @@ export function validateBuiltPlugins({ builtDir = DEFAULT_BUILT } = {}) {
         check(!/\b(?:python3?|node|bash|sh)\s+tools\/scripts\//i.test(raw), `Skill file ${rel} invokes repo-local tools/scripts/ command (use apex-mcp tool or $PLUGIN_ROOT/server/...)`);
         check(!RETIRED_SKILL_AGENT_RE.test(raw), `Skill file ${rel} still references retired numbered/track agent ID`);
         check(!BARE_APEX_RECALL_RE.test(raw), `Skill file ${rel} still invokes bare apex-recall CLI (use apex_session)`);
+        check(!HYBRID_MCP_BASH_RE.test(raw), `Skill file ${rel} mixes apex_session(...) with trailing CLI tokens or shell pipes (use native JSON MCP arguments)`);
         if (!rel.startsWith("skills/apex-python-diagrams/")) {
           check(!/\.github\/(?:skills|instructions|agents)\//.test(raw), `Skill file ${rel} still references repo-local .github/(skills|instructions|agents)/ path`);
         }
-        const isOutputTemplate = rel.includes("/templates/") && !rel.endsWith("/templates/README.md");
+        const isOutputTemplate = /^skills\/[^/]+\/templates\/(?!README\.md$).+\.md$/i.test(rel);
         if (isOutputTemplate) {
-          checkRelativeLinks(f, rel, {
-            filterTarget: (t) => t.includes("..") || t.startsWith("/"),
-          });
+          // Validate output-template links against a representative consumer layout (`<workspace>/agent-output/<project>/<file>.md`).
+          // Generated project outputs live at depth 2 inside the consumer workspace; plugin-internal relative links are dead there.
+          const lines = raw.split(/\r?\n/);
+          let inFence = false;
+          const virtualWorkspace = path.resolve(root, "__consumer_workspace__");
+          const virtualOutputDir = path.join(virtualWorkspace, "agent-output", "sample-project");
+          for (let i = 0; i < lines.length; i++) {
+            if (/^\s*```/.test(lines[i])) {
+              inFence = !inFence;
+              continue;
+            }
+            if (inFence) continue;
+            for (const m of lines[i].matchAll(mdLinkRe)) {
+              const target = m[2];
+              if (/^(?:https?:|mailto:|mdc:|#|javascript:)/i.test(target)) continue;
+              const clean = (target.includes("#") ? target.slice(0, target.indexOf("#")) : target).split("?")[0];
+              if (!clean) continue;
+              const normalizedTarget = clean.replace(/\{[^}]+\}/g, "sample-slug").replace(/<[^>]+>/g, "sample-slug");
+              check(
+                !normalizedTarget.startsWith("/"),
+                `Output template ${rel}:${i + 1} uses root-relative link ${target} (invalid in consumer agent-output/<project>/)`,
+              );
+              const resolvedConsumer = path.resolve(virtualOutputDir, normalizedTarget);
+              const relFromWorkspace = path.relative(virtualWorkspace, resolvedConsumer).replaceAll("\\", "/");
+              const staysInWorkspace = !relFromWorkspace.startsWith("..") && !path.isAbsolute(relFromWorkspace);
+              const targetsConsumerPath =
+                relFromWorkspace === "agent-output/sample-project" ||
+                relFromWorkspace.startsWith("agent-output/sample-project/") ||
+                relFromWorkspace === "infra" ||
+                relFromWorkspace.startsWith("infra/");
+              check(
+                staysInWorkspace && targetsConsumerPath,
+                `Output template ${rel}:${i + 1} contains plugin-internal or escaping relative link -> ${target}`,
+              );
+            }
+          }
         } else {
           checkRelativeLinks(f, rel);
         }

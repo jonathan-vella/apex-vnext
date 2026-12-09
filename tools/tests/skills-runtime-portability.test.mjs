@@ -295,6 +295,25 @@ test("skill inventory count (41), retired-agent regex precision, and SHA-pinned 
     assert.equal(RETIRED_SKILL_AGENT_RE.test(retiredSample), true, `Missed retired sample: ${retiredSample}`);
   }
 
+  // Hybrid MCP/Bash guardrail checks
+  const HYBRID_MCP_BASH_RE =
+    /(?:apex_session\([^)\n]*\)[ \t]+(?:[<a-zA-Z0-9_{]|--)|\b\|[ \t]*apex_session\b|\bapex_session\([^)\n]*\)[ \t]*\|)/;
+  for (const badMcpSample of [
+    'apex_session(action="init") example --json',
+    'apex_session(action="decide") --key foo --value bar',
+    'jq -c .findings out.json | apex_session(action="finding") proj --add-many -',
+    'apex_session(action="show") | jq .session',
+  ]) {
+    assert.equal(HYBRID_MCP_BASH_RE.test(badMcpSample), true, `Missed hybrid MCP/Bash sample: ${badMcpSample}`);
+  }
+  for (const goodMcpSample of [
+    'apex_session({ "workspace": "/repo", "action": "show", "args": ["proj", "--json"] })',
+    '1. Record the failure pattern through apex_session(action="finding")\n2. Checkpoint the blocked phase',
+    'Run `apex_session(workspace="<abs-workspace>", action="decide", args=["<project>", "--key", "vnet_mode"])`.',
+  ]) {
+    assert.equal(HYBRID_MCP_BASH_RE.test(goodMcpSample), false, `False positive on valid MCP sample: ${goodMcpSample}`);
+  }
+
   // Exact byte-for-byte SHA-256 preservation of the 3 hashed review contracts
   const expectedHashes = {
     "plugins/apex/skills/apex-azure-defaults/references/one-shot-review.md":

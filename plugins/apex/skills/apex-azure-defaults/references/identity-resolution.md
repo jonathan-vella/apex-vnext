@@ -30,7 +30,7 @@ GUIDs into the committed IaC tree.
 ### Resolve before asking
 
 Use this procedure in Planner, both CodeGen agents and both Deploy agents before parameter rendering or preview.
-An unset process variable is not a missing requirement. Read `apex_session(action="show")` (`<project> --json`) and inspect
+An unset process variable is not a missing requirement. Read `apex_session(workspace="<abs-workspace>", action="show", args=["<project>","--json"])` and inspect
 `session.decisions` and `session.decision_log`, not invented fields such as `approved_step5_decision`.
 Reuse current approved values from the manifest and exact recorded decisions. A free-text decision is evidence
 for the caller to interpret and cite; do not turn arbitrary prose into automatic approval or silently migrate state.

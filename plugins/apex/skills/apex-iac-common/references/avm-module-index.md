@@ -91,7 +91,7 @@ The refresh script (`tools/scripts/refresh-avm-module-index.mjs`):
 2. Parses them, emits the agent-friendly `avm-module-index.json` (modules
    sorted by `tool` then `module_name`, stable on every run).
 3. For each `Available` module, resolves the latest published version into the
-   bundled AVM module version cache consumed by `apex_iac(action="validate_avm_pins", mode="freeze")`.
+   bundled AVM module version cache consumed by `node "$PLUGIN_ROOT/server/scripts/validate-avm-module-versions.mjs" --mode=freeze` and `apex_iac(action="validate_avm_pins", mode="freeze")`.
 
 The cache JSON deliberately lives outside `.github/data/` because it is
 a validator-internal artifact (different schema, frequently rewritten);
@@ -114,4 +114,4 @@ single source of truth for "what modules exist"; mirroring it locally:
 
 ## See also
 
-- [`avm-version-freeze-gate.md`](avm-version-freeze-gate.md) — Phase 4.4 freeze gate (`apex_iac(action="validate_avm_pins")`) that consumes the bundled AVM catalog (`apex_catalog(action="avm_lookup")`).
+- [`avm-version-freeze-gate.md`](avm-version-freeze-gate.md) — Phase 4.4 freeze gate (`validate-avm-module-versions.mjs --mode=freeze` + `apex_iac(action="validate_avm_pins")`) that consumes the bundled AVM catalog (`apex_catalog(action="avm_lookup")`).

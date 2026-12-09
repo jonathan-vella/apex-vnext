@@ -11,7 +11,7 @@ exists.
 Rule resolution protocol (Phase 2.5):
 
 - **Auto-pick safe default** → record via
-  `apex_session(action="decide")` (`--key <rule_id> --value <choice> --rationale "<text>" --step 4`).
+  `apex_session(workspace="<abs-workspace>", action="decide", args=["<project>","--key","<rule_id>","--value","<choice>","--rationale","<text>","--step","4"])`.
 - **No safe default** → defer to Phase 3.5
   (`plan-design-decisions.md`) batched panel.
 

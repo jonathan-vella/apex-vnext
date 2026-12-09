@@ -139,22 +139,30 @@ jq '{
 Only after current required evidence/reviews, resolved blockers and explicit
 human approval. A summary, file presence or zero blocker count is not completion.
 
-```bash
-apex_session(action="complete_step") {project} 3_5 --json
+```json
+apex_session({
+  "workspace": "<absolute-workspace-path>",
+  "action": "complete_step",
+  "args": ["{project}", "3_5", "--json"]
+})
 ```
 
 ## Cmd 8: Phase 1 — Bulk-record blocker findings (Phase 5 optimisation)
 
-Replaces 10–30 per-finding `apex_session(action="finding")` (`--add`) calls with a
-single pipe. Use immediately after Cmd 1 (discovery) on subscriptions
-with non-trivial Deny-policy counts.
+Replaces 10–30 per-finding `apex_session(action="finding")` calls with one file-backed bulk call.
+Write the extracted blocker array to a scratch file inside the workspace first, then pass that path to `apex_session`:
 
 ```bash
-# Substitute {project} with the actual project name.
-# The literal '-' arg means "read from stdin"; the pipe is mandatory.
 jq -c '[.findings[] | select(.classification=="blocker") | "Deny: " + .display_name]' \
-  agent-output/{project}/04-governance-constraints.json \
-  | apex_session(action="finding") {project} --add-many - --json
+  agent-output/{project}/04-governance-constraints.json > agent-output/{project}/_meta/deny-findings.json
+```
+
+```json
+apex_session({
+  "workspace": "<absolute-workspace-path>",
+  "action": "finding",
+  "args": ["{project}", "--add-many", "agent-output/{project}/_meta/deny-findings.json", "--json"]
+})
 ```
 
 Empty-blocker subscriptions are a no-op (`{"appended": 0}`). Findings

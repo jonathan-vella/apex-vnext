@@ -69,15 +69,21 @@ All of the following must hold:
 **Do NOT self-edit** `02-architecture-assessment.md`. Instead, follow
 this three-step escalation:
 
-1. **Record the conflict** via apex-recall:
+1. **Record the conflict** via `apex_session`:
 
-   ```bash
-   apex_session(action="decide") <project> \
-     --key governance_trace.reconciliation_status \
-     --value escalated_to_step-2 \
-     --rationale "Reconciliation must_fix vs approved architecture: <finding_id>" \
-     --step 3_5 \
-     --json
+   ```json
+   apex_session({
+     "workspace": "<absolute-workspace-path>",
+     "action": "decide",
+     "args": [
+       "<project>",
+       "--key", "governance_trace.reconciliation_status",
+       "--value", "escalated_to_step-2",
+       "--rationale", "Reconciliation must_fix vs approved architecture: <finding_id>",
+       "--step", "3_5",
+       "--json"
+     ]
+   })
    ```
 
 2. **Emit a typed handoff** to `Architect` with:
@@ -184,10 +190,18 @@ After explicit completion approval, select the actual authorized later pass with
 `--governance-review-reason`. Both `complete-step` and `transition --complete` support these Step 3.5-only flags;
 use transition only when starting the next step is also approved. Example from the workspace root:
 
-```bash
-apex_session(action="complete_step") <project> 3_5 \
-   --governance-review agent-output/<project>/challenge-findings-governance-constraints-pass<N>.json \
-   --governance-review-reason "<authorization reference and reason for using the corrected-input review>" --json
+```json
+apex_session({
+  "workspace": "<absolute-workspace-path>",
+  "action": "complete_step",
+  "args": [
+    "<project>",
+    "3_5",
+    "--governance-review", "agent-output/<project>/challenge-findings-governance-constraints-pass<N>.json",
+    "--governance-review-reason", "<authorization reference and reason for using the corrected-input review>",
+    "--json"
+  ]
+})
 ```
 
 The file must be a canonical later-pass file in the same project, not a symlink. Its pass number, artifact, lens,

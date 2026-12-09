@@ -71,7 +71,7 @@ bicep build infra/bicep/{project}/main.bicep && bicep lint infra/bicep/{project}
 terraform fmt -check && terraform validate
 ```
 
-Also run `apex_iac(action="validate_security_baseline", workspace=<absWorkspace>, project="<project>")` via `apex-mcp` for cross-cutting security baseline verification.
+Also run `apex_iac(action="validate_security_baseline", workspace=<absWorkspace>, projectDir="infra/<tool>/<project>")` via `apex-mcp` for cross-cutting security baseline verification.
 
 Load the recipe-specific README to confirm the exact command set for the
 project's IaC tool.

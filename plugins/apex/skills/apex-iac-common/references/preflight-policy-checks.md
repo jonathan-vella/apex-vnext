@@ -10,39 +10,33 @@ during its Preflight Validation Workflow.
 
 ## Step 2 — Bicep/Terraform skip-validation shortcut
 
-When `apex_session(action="show")` (`<project> --json`) confirms
+When `apex_session(workspace="<abs-workspace>", action="show", args=["<project>","--json"])` confirms
 `steps.5.status == "complete"` and the IaC files have not changed since
 Step 5, the deploy agent may skip the Step 2 `bicep build` /
 `terraform validate` call to avoid redundant work. The generated
 `deploy.ps1` / `deploy.sh` should include a `-SkipValidation` switch
 for this purpose.
 
-### Canonical jq query (single-step status)
+### Canonical single-step status read
 
-Keys in `session.steps` are **strings** — no `tonumber` coercion:
+Keys in `result.session.steps` are **strings** — call `apex_session` natively and inspect `result.session.steps["5"]?.status ?? "missing"`:
 
-```bash
-apex_session(action="show") <project> --json \
-  | jq -r '.session.steps["5"].status // "missing"'
+```json
+apex_session({
+  "workspace": "<absolute-workspace-path>",
+  "action": "show",
+  "args": ["<project>", "--json"]
+})
 ```
 
-Returns `"complete"`, `"pending"`, or `"missing"` — never errors on an
-absent step.
+`result.session.steps["5"].status` returns `"complete"` or `"pending"` (or `"missing"` when the key is absent).
 
 ### Multi-step status reads
 
-For multi-step status reads (e.g. checking both Steps 5 and 6):
-
-```bash
-apex_session(action="show") <project> --json \
-  | jq '.session.steps
-        | to_entries[]
-        | select(.key == "5" or .key == "6")
-        | {step: .key, status: .value.status, sub_step: .value.sub_step}'
-```
+From the same `apex_session(action="show")` response, inspect `result.session.steps["5"]` and `result.session.steps["6"]` (`status` and `sub_step`) directly — do not pipe MCP calls to shell `jq`.
 
 Full schema reference:
-[`tools/apex-recall/docs/show-schema.md`](../../../server/docs/show-schema.md).
+[`server/docs/show-schema.md`](../../../server/docs/show-schema.md).
 
 ## L3 precheck routing matrix (Step 5.6)
 

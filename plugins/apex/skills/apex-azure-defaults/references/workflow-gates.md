@@ -27,7 +27,7 @@ are locked and must never appear as answer options. Call
 and three options: `Approve all` / `Revise SKUs` / `Discuss`. Wait for
 the user; do not auto-default.
 
-- **Approve**: `apex_session(action="decide")` (`<project> --key sku_confirmation_status --value approved --step 2 --json`),
+- **Approve**: `apex_session(workspace="<abs-workspace>", action="decide", args=["<project>","--key","sku_confirmation_status","--value","approved","--step","2","--json"])`,
   continue to pricing delegation.
 - **Revise / Discuss**: record `--value revising`, loop back to
   candidate-set authoring. Do **not** invoke `cost-estimate-subagent`
@@ -54,12 +54,17 @@ budget)**: propose `round(monthly_total × 1.2)` and call
   revise, or defer?"
 - Options: `Confirm proposed cap` / `Enter a different amount`
   (freeform numeric follow-up) / `Defer — escalate to user`.
-- On `Confirm` or numeric entry: record
-  `apex_session(action="decide")` (`--key budget_cap_known --value true --step 2`)
-  and the following decision:
+- On `Confirm` or numeric entry: record `budget_cap_known` and the confirmed budget amount via `apex_session` (substituting the concrete `<confirmed-amount>` value):
 
-  ```bash
-  apex_session(action="decide") --decision "budget_cap=${value}" --rationale "Phase 9a proposed from monthly_total × 1.2" --step 2
+  ```json
+  apex_session({
+    "workspace": "<absolute-workspace-path>",
+    "action": "batch",
+    "operations": [
+      { "action": "decide", "args": ["<project>", "--key", "budget_cap_known", "--value", "true", "--step", "2", "--json"] },
+      { "action": "decide", "args": ["<project>", "--decision", "budget_cap=<confirmed-amount>", "--rationale", "Phase 9a proposed from monthly_total × 1.2", "--step", "2", "--json"] }
+    ]
+  })
   ```
 
 - On `Defer`: hard-stop and surface to the user. Do not proceed to
@@ -78,7 +83,7 @@ continue.
 3. `Revise requirements (return to Requirements)` — record, emit a
    handoff to Requirements and stop.
 
-Record via `apex_session(action="decide")` (`--key budget_decision --value <approve_overage|revise_sku|revise_reqs> --step 2 --json`).
+Record via `apex_session(workspace="<abs-workspace>", action="decide", args=["<project>","--key","budget_decision","--value","<approve_overage|revise_sku|revise_reqs>","--step","2","--json"])`.
 
 **Loop cap**: the `revise_sku` branch may iterate at most **3 times**.
 Track via `decisions.budget_revise_count`. After the 3rd `revise_sku`
@@ -150,7 +155,7 @@ It does not replace architecture review or count as an architecture cascade pass
 Reuse a completed cost review only when it is valid for the current cost artifact
 and review inputs. An old `cost_feasibility_review: skip` decision is not an exemption;
 obtain the missing review before Step 2 approval and completion. Record
-`apex_session(action="decide")` (`<project> --key cost_feasibility_review --value run --json`).
+`apex_session(workspace="<abs-workspace>", action="decide", args=["<project>","--key","cost_feasibility_review","--value","run","--json"])`.
 
 Follow [review input finalization](adversarial-review-protocol.md#review-input-finalization) before dispatch.
 Capture the actual COMPLETE cost JSON and raw evidence with metadata `--supporting-input` and pass the
@@ -215,14 +220,20 @@ then run one `ask_user` per row with three options:
 ("3 edit rounds — consider Done") after 3 consecutive edits; never
 auto-defer.
 
-**Recall write-backs** (MANDATORY at gate completion):
+**Recall write-backs** (MANDATORY at gate completion; pass the serialized JSON string of `subnet_plan` directly, never a shell substitution):
 
-```bash
-apex_session(action="decide") <project> --key vnet_planning_mode --value <guided|fast|deferred> --step 2 --json
-apex_session(action="decide") <project> --key vnet_mode --value <create-new|use-existing> --step 2 --json
-apex_session(action="decide") <project> --key vnet_address_space --value "<cidr>" --step 2 --json
-apex_session(action="decide") <project> --key subnet_plan --value "$(cat plan.json)" --step 2 --json
-apex_session(action="decide") <project> --key vnet_plan_decision --value <confirmed|edited|deferred> --step 2 --json
+```json
+apex_session({
+  "workspace": "<absolute-workspace-path>",
+  "action": "batch",
+  "operations": [
+    { "action": "decide", "args": ["<project>", "--key", "vnet_planning_mode", "--value", "<guided|fast|deferred>", "--step", "2", "--json"] },
+    { "action": "decide", "args": ["<project>", "--key", "vnet_mode", "--value", "<create-new|use-existing>", "--step", "2", "--json"] },
+    { "action": "decide", "args": ["<project>", "--key", "vnet_address_space", "--value", "<cidr>", "--step", "2", "--json"] },
+    { "action": "decide", "args": ["<project>", "--key", "subnet_plan", "--value", "<serialized-subnet-plan-json>", "--step", "2", "--json"] },
+    { "action": "decide", "args": ["<project>", "--key", "vnet_plan_decision", "--value", "<confirmed|edited|deferred>", "--step", "2", "--json"] }
+  ]
+})
 ```
 
 **Pricing handoff**: append any `subnet_plan` rows of type `bastion`,
@@ -238,10 +249,10 @@ On Proceed, emit one of these two templates verbatim, routed by
 `decisions.skip_design`:
 
 - `skip_design == true`: "Reply **approve** and I'll run
-  `apex_session(action="complete_step")` (`<project> 2`) and hand off to
+  `apex_session(workspace="<abs-workspace>", action="complete_step", args=["<project>","2"])` and hand off to
   **Governance Discovery (Step 3.5)**."
 - `skip_design == false` (default): "Reply **approve** and I'll run
-  `apex_session(action="complete_step")` (`<project> 2`) and hand off to **Design
+  `apex_session(workspace="<abs-workspace>", action="complete_step", args=["<project>","2"])` and hand off to **Design
   (Step 3)** for diagrams/ADRs, then continue to Governance Discovery
   (Step 3.5)."
 
@@ -283,7 +294,7 @@ options:
   non-trivial decision; skip Phase 0 and diagram generation entirely.
 - **Both (diagrams + ADRs)** — full Step 3 output.
 
-Record `apex_session(action="decide")` (`--key design_scope --value <diagrams|adrs|both> --step 3 --json`).
+Record `apex_session(workspace="<abs-workspace>", action="decide", args=["<project>","--key","design_scope","--value","<diagrams|adrs|both>","--step","3","--json"])`.
 
 Routing rules after the gate:
 
@@ -292,7 +303,7 @@ Routing rules after the gate:
 - `design_scope == "both"` → generate the Python diagram and ADRs.
 
 When diagrams are in scope, record
-`apex_session(action="decide")` (`--key diagram_tool --value python --step 3 --json`).
+`apex_session(workspace="<abs-workspace>", action="decide", args=["<project>","--key","diagram_tool","--value","python","--step","3","--json"])`.
 
 ## Governance (Step 3.5) — Phase 2.7: Inline Resolution Gate
 
@@ -319,7 +330,7 @@ re-stages when JSON is staged; CI runs the renderer + `git diff
 
 ## Decision-key registry
 
-Every `apex_session(action="decide")` / `apex_session(action="decide")` (`--key <name>`) reference in an agent file
+Every `apex_session` `decide` (`--key <name>`) reference in an agent file
 MUST appear in
 [`server/docs/decision-keys.md`](../../../server/docs/decision-keys.md).
 Add new keys to the registry before using them in an agent file.

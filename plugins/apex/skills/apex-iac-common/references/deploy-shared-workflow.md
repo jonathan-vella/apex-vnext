@@ -16,7 +16,7 @@ An explicit standalone Challenger request remains separate from the deployment g
 If upstream findings were risk-accepted, kit approval is insufficient. Require a separate adopter/risk-owner
 authorization under the [lab contract](../../../server/docs/risk-authorizations.md), with exact actual
 tenant, subscription, event, operation, tree, inputs and phase. Reconcile the deployment context with real account and
-handoff/runtime evidence, then run `apex_session(action="check_gate")` (`<project> --action deploy --deployment-context <path> --json`)
+handoff/runtime evidence, then run `apex_session(workspace="<abs-workspace>", action="check_gate", args=["<project>","--action","deploy","--deployment-context","<path>","--json"])`
 before entry/resume and again immediately before any write. Ordinary chat consent and historical completion cannot
 replace authority verification. Preserve the unresolved findings and verdict; production is ineligible.
 Security validators, L3 PROCEED, previews and separate final human deployment approval still apply. Never apply on BLOCK.

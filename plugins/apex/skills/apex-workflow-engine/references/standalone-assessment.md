@@ -62,17 +62,22 @@ It contains `scenario`, `source`, actual `receipt:{owner,request_id,approved}`, 
 `scope:{categories,iac_paths,azure_scopes}` and explicit `reporting` settings.
 The receipt describes a real returned approval, never a suggested default.
 
-```bash
-apex_session(action="init") example --json
-apex_session(action="assessment") example --action start \
-  --request agent-output/example/_meta/assessment-scope.json --json
-apex_session(action="show") example --json
-apex_session(action="handoff") example --json
+```json
+apex_session({
+  "workspace": "<absolute-workspace-path>",
+  "action": "batch",
+  "operations": [
+    { "action": "init", "args": ["example", "--json"] },
+    { "action": "assessment", "args": ["example", "--action", "start", "--request", "agent-output/example/_meta/assessment-scope.json", "--json"] },
+    { "action": "show", "args": ["example", "--json"] },
+    { "action": "handoff", "args": ["example", "--json"] }
+  ]
+})
 ```
 
-In the show response, `.session.assessment_run` is the authoritative route/checkpoint and
-`.session.assessment_readiness` is current validation, not permission.
-`.session.assessment_cost_plan` is derived from captured reporting settings, not the report being checked.
+In the `show` response, `result.session.assessment_run` is the authoritative route/checkpoint and
+`result.session.assessment_readiness` is current validation, not permission.
+`result.session.assessment_cost_plan` is derived from captured reporting settings, not the report being checked.
 Graph 3.2 and 3.3 starts persist `assessment_run.bundle_contract: "assessment-bundle-v2"` by default
 (or `"assessment-bundle-v3"` under graph 3.3 when the scope request sets `"visual_charts": true`) and
 `assessment_run.action_register`: true for Azure/combined, false for IaC unless the actual request
@@ -96,19 +101,26 @@ The graph phase IDs are `scope`, optional `requirements`, `evidence`, `analysis`
 phase; do not call advance for an arbitrary or later phase.
 Complete only the current phase after its real outputs/checks succeed:
 
-```bash
-apex_session(action="assessment") example --action advance --phase evidence --json
+```json
+apex_session({
+  "workspace": "<absolute-workspace-path>",
+  "action": "assessment",
+  "args": ["example", "--action", "advance", "--phase", "evidence", "--json"]
+})
 ```
 
 Before native reviewer dispatch, keep the existing preflight and
-`review-audit example 2 --review-request <path>` lifecycle. Comprehensive WAF and cost-feasibility
+`apex_session(workspace="<abs-workspace>", action="review_audit", args=["example", "2", "--review-request", "<path>"])` lifecycle. Comprehensive WAF and cost-feasibility
 identities remain linked to actual cycles; the profile supplies their exact artifact paths.
 At acceptance, persist the actual final owner response as a separate request with its own
 `receipt:{owner,request_id,approved}` and a distinct request ID:
 
-```bash
-apex_session(action="assessment") example --action accept \
-  --request agent-output/example/_meta/assessment-acceptance.json --json
+```json
+apex_session({
+  "workspace": "<absolute-workspace-path>",
+  "action": "assessment",
+  "args": ["example", "--action", "accept", "--request", "agent-output/example/_meta/assessment-acceptance.json", "--json"]
+})
 ```
 
 To repair a reviewed bundle within granted scope, use `advance --phase review` with a
@@ -119,9 +131,12 @@ refreshes old reviewer hashes nor resets allowance. New/stale reviews still requ
 If the run is already at `acceptance`, first record the actual Revise response with its own
 positive owner receipt and return through the explicit assessment repair edge:
 
-```bash
-apex_session(action="assessment") example --action revise --phase acceptance \
-  --request agent-output/example/_meta/assessment-revise.json --json
+```json
+apex_session({
+  "workspace": "<absolute-workspace-path>",
+  "action": "assessment",
+  "args": ["example", "--action", "revise", "--phase", "acceptance", "--request", "agent-output/example/_meta/assessment-revise.json", "--json"]
+})
 ```
 
 That return preserves authorized scope, material inputs, original review cycles and consumed

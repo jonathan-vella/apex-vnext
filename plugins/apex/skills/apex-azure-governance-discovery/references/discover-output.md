@@ -76,14 +76,17 @@ invocation in 04g body.
 
 ## Discovery signature persistence (HARD)
 
-After `discover.py` (or `render_cached_governance.py`) exits 0, persist
-the signature so Phase 0.4 / Phase 2.7 can detect resume-eligibility on
-the next invocation:
+After `discover.py` (or `render_cached_governance.py`) exits 0, read
+`discovery_metadata.completeness_signature` from `agent-output/{project}/04-governance-constraints.json`
+and persist the resolved signature string via `apex_session` so Phase 0.4 / Phase 2.7 can detect
+resume-eligibility on the next invocation:
 
-```bash
-SIG=$(jq -r '.discovery_metadata.completeness_signature' \
-  agent-output/{project}/04-governance-constraints.json)
-apex_session(action="decide") {project} --key discovery_signature --value "$SIG" --json
+```json
+apex_session({
+  "workspace": "<absolute-workspace-path>",
+  "action": "decide",
+  "args": ["{project}", "--key", "discovery_signature", "--value", "<resolved-completeness-signature>", "--json"]
+})
 ```
 
 This MUST run on BOTH the live `discover.py` path and the cached

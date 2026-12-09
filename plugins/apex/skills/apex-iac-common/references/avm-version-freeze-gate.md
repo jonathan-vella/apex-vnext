@@ -4,14 +4,14 @@
 
 This reference is loaded on demand by `iac-planner.agent.md` during
 Phase 4.4. It documents the AVM module version freeze gate that runs
-before `apex_session(action="complete_step")` (`4`) and protects downstream CodeGen
+before `apex_session(workspace="<abs-workspace>", action="complete_step", args=["<project>", "4", "--json"])` and protects downstream CodeGen
 (06b/06t) and Deploy (07b/07t) agents from pinning unpublished or stale
 AVM module versions.
 
 ## When to run
 
 Immediately before recording `plan_status=APPROVED` for the project and
-running `apex_session(action="complete_step")` (`4`).
+running `apex_session(workspace="<abs-workspace>", action="complete_step", args=["<project>", "4", "--json"])`.
 
 > Module existence + lifecycle (`Available` vs `Proposed`/`Orphaned`) is
 > resolved earlier, in Phase 2, against the local AVM module index. See
@@ -21,23 +21,24 @@ running `apex_session(action="complete_step")` (`4`).
 
 ## Command
 
-Validate both the contract JSON and the plan Markdown via `apex-mcp`:
+Validate **both** the contract JSON (`modules.{bicep,terraform}[].version` + `pin_policy` exceptions) and the plan Markdown (inline `avm/res/...:X.Y.Z` pins; resolve `PLUGIN_ROOT` via `apex_health` `roots.pluginRoot`):
+
+```bash
+# 1. Contract JSON & pin_policy validator (bundled CLI)
+node "$PLUGIN_ROOT/server/scripts/validate-avm-module-versions.mjs" --mode=freeze "agent-output/{project}/04-iac-contract.json"
+```
 
 ```json
+// 2. Plan markdown validator (catches stale inline pins in Implementation Tasks YAML)
 apex_iac({
   "workspace": "<absolute-workspace-path>",
   "action": "validate_avm_pins",
-  "targetPath": "agent-output/{project}/04-iac-contract.json",
+  "patterns": ["agent-output/{project}/04-implementation-plan.md"],
   "mode": "freeze"
 })
 ```
 
-```bash
-# Plan markdown validator (catches stale pins in Implementation Tasks YAML)
-node "$PLUGIN_ROOT/server/scripts/validate-plan-avm-pins.mjs" "agent-output/{project}/04-implementation-plan.md"
-```
-
-Both validators are mandatory before `apex_session(action="complete_step", args=["<project>", "4", "--json"])`.
+Both validators are mandatory before `apex_session({ "workspace": "<absolute-workspace-path>", "action": "complete_step", "args": ["<project>", "4", "--json"] })`.
 The contract validator covers `modules.bicep[].version` and
 `modules.terraform[].version`; the plan validator covers every
 `avm: avm/res/...:X.Y.Z` line in the markdown (Resource Inventory table,
@@ -106,12 +107,19 @@ violates an inherited Azure Policy). Add this block to the affected
 Then persist the exception via apex-recall so audit + as-built can
 trace it:
 
-```bash
-apex_session(action="decide") <project> \
-  --key avm_pin_exception \
-  --value '{"module":"<source>","pinned":"<v>","latest":"<v>","review_after":"<date>"}' \
-  --rationale "<regression summary>" \
-  --step 4 --json
+```json
+apex_session({
+  "workspace": "<absolute-workspace-path>",
+  "action": "decide",
+  "args": [
+    "<project>",
+    "--key", "avm_pin_exception",
+    "--value", "{\"module\":\"<source>\",\"pinned\":\"<v>\",\"latest\":\"<v>\",\"review_after\":\"<date>\"}",
+    "--rationale", "<regression summary>",
+    "--step", "4",
+    "--json"
+  ]
+})
 ```
 
 ### Option 3 — Block
@@ -131,11 +139,17 @@ Do not silently downgrade or proceed.
 
 ## Checkpoint + complete-step
 
-```bash
-apex_session(action="checkpoint") <project> 4 phase_4_4_avm_freeze --json
-apex_session(action="complete_step") <project> 4 --json
+```json
+apex_session({
+  "workspace": "<absolute-workspace-path>",
+  "action": "batch",
+  "operations": [
+    { "action": "checkpoint", "args": ["<project>", "4", "phase_4_4_avm_freeze", "--json"] },
+    { "action": "complete_step", "args": ["<project>", "4", "--json"] }
+  ]
+})
 ```
 
-`apex_session(action="complete_step")` (`4`) is forbidden before this gate returns
+`apex_session(workspace="<abs-workspace>", action="complete_step", args=["<project>", "4", "--json"])` is forbidden before this gate returns
 exit 0 (or until every blocking finding has been resolved via Option 1
 or Option 2).

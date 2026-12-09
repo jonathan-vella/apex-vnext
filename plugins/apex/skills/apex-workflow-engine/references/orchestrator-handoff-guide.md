@@ -29,7 +29,7 @@ Read `iac_tool` from `agent-output/{project}/01-requirements.md` before routing 
 ### Review Routing
 
 Read [workflow-graph.json](../templates/workflow-graph.json) and current
-`apex_session(action="show")` (`<project> --json`) evidence. Use `decisions.review_depth = "deep"`
+`apex_session(workspace="<abs-workspace>", action="show", args=["<project>","--json"])` evidence. Use `decisions.review_depth = "deep"`
 or an explicit user request to opt into deep review, never complexity alone.
 Reuse valid completed reviews; recover missing inputs and rerun invalidated reviews.
 Step 2 always needs both architecture and separate independent cost-feasibility

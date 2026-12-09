@@ -79,7 +79,7 @@ This check is part of the skill. The contract stays three inputs.
 3. Derive the hub's region the way `preflight.ps1` does: the spoke VNet's `Connected` peering points at the hub, and
    the hub VNet's `location` is the region. Run `azd env set AZURE_LOCATION <that region>`. azd needs this core value
    before it will run provisioning on a fresh environment.
-4. Run `./scripts/preflight.ps1` and `azd provision --preview` **inside the same single PowerShell (`pwsh`) process** (for example, `pwsh -NoProfile -Command "./scripts/preflight.ps1; if ($LASTEXITCODE -eq 0) { azd provision --preview }"` when the host shell is Bash), right after step 3. `preflight.ps1` is read-only: it validates the
+4. Run `./scripts/preflight.ps1` and `azd provision --preview` **inside the same single PowerShell (`pwsh`) process** (for example, `pwsh -NoProfile -Command './scripts/preflight.ps1; if ($LASTEXITCODE -eq 0) { azd provision --preview }'` — single-quote the `-Command` string in Bash so `$LASTEXITCODE` is evaluated by PowerShell, not expanded by Bash), right after step 3. `preflight.ps1` is read-only: it validates the
    prerequisites against the live subscription and sets `AZURE_LOCATION`, `LOG_ANALYTICS_WORKSPACE_ID`,
    `SQLMI_DIRECTORY_IDENTITY_ID`, `DEPLOYER_OBJECT_ID` and `DEPLOYER_UPN` as process environment variables for the
    next command (running `preflight.ps1` in a separate child `pwsh` invocation would discard those variables before `azd` runs). This step is required: `azd provision --preview` compiles `main.bicepparam`'s
@@ -99,9 +99,10 @@ then tell the user to run `azd provision` themselves when ready. azd stores the 
 gitignored `.azure/<env>/.env`. That is expected.
 
 After `azd provision`, the `postprovision` hook runs `postdeploy-tests.ps1` and then `write-deployment-summary.ps1`,
-which writes `agent-output/university/06-deployment-summary.md` from the live deployment record and records Step 6
-completion (`apex_session(action="complete_step")`), because azd bypasses APEX Deploy (`apex:deploy`). The member's next step is
-**As-Built** (agent `apex:as-built`, workflow Step 7).
+which writes `agent-output/university/06-deployment-summary.md` from the live deployment record and checkpoints that
+summary (`apex_session(action="checkpoint")`) when an authorized Step 6 is already in progress — it does **not**
+complete Step 6 on its own, because azd runs outside `apex:deploy`. Require verified Step 6 deployment completion
+(`apex_session(action="complete_step")`) before handing off to **As-Built** (agent `apex:as-built`, workflow Step 7).
 
 Tell the user this adapts the archetype platform only (App Service, ACR, SQL MI, Storage, Service Bus, Key Vault and
 Application Insights) into the existing spoke. It does not deploy or modernize the Contoso University app (that is

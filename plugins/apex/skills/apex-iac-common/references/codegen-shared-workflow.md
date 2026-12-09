@@ -28,14 +28,14 @@ Rules:
    unsatisfiable governance), STOP Step 5 and traverse the `↩ Return to
 Step 4` handoff. Do not patch the plan in place.
 4. **Plan readiness precondition.** Before entering Phase 1, confirm
-  `apex_session(action="show")` (`<project> --json`) shows Step 4 complete with current required
+  `apex_session(workspace="<abs-workspace>", action="show", args=["<project>","--json"])` shows Step 4 complete with current required
   review evidence. Use the explicitly selected, audited confirmation when present;
   preserved superseded findings are history, not current blockers. Deep-mode required
   lenses still apply. Missing/stale selected evidence or current blockers return to Planner.
-  Use `session.review_selections` and `session.effective_reviews` from `apex_session(action="show")` (`--json`) for newly persisted
+  Use `session.review_selections` and `session.effective_reviews` from `apex_session(workspace="<abs-workspace>", action="show", args=["<project>","--json"])` for newly persisted
   selections. Review selection does not authorize operations. Missing legacy structured selection requires explicit
   owner selection, not parsing audit prose; separately required contract and operational checks still apply.
-  For explicit lab risk acceptance, run `apex_session(action="check_gate")` (`<project> --action codegen --json`) before every entry
+  For explicit lab risk acceptance, run `apex_session(workspace="<abs-workspace>", action="check_gate", args=["<project>","--action","codegen","--json"])` before every entry
   or resume. Only a current action-specific exception and separate human approval permit its listed unresolved
   findings; retain NEEDS_REVISION, frozen inputs and all contract/security checks. Kit authorization grants no
   deployment permission. Follow the [lab risk contract](../../../server/docs/risk-authorizations.md).
@@ -263,7 +263,7 @@ do NOT issue sequential prompts. Pattern:
    mapping.
 2. Emit one `ask_user` call with the full list. The user fills the
    inline form once.
-3. Persist the answers via `apex_session(action="decide")` (`--key <header> --value <choice>`)
+3. Persist the answers via `apex_session(workspace="<abs-workspace>", action="decide", args=["<project>","--key","<header>","--value","<choice>"])`
    for each non-skipped answer.
 
 Batch currently known findings within each pass. New blockers, changed inputs

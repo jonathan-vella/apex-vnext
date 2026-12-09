@@ -28,7 +28,7 @@ Native Autopilot can answer questions; a form return is not independent human au
 
 - Load only current-phase skills/references, reuse available unchanged sections and recover missing
   required guidance after source changes, compaction or a new chat.
-- Recover project state through `apex_session(action="show")` (`<project> --json`); no direct state JSON reads/writes.
+- Recover project state through `apex_session(workspace="<abs-workspace>", action="show", args=["<project>","--json"])`; no direct state JSON reads/writes.
   A file inventory is not artifact content or approval evidence.
 - Respect domain ownership/frozen inputs and actual governance/security. Return drift to its owner,
   not an inline upstream replacement.

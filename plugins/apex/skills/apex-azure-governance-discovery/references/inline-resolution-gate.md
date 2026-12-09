@@ -124,9 +124,7 @@ Resolution rules:
 4. If they **differ** (transcription drift, e.g. `technical-contact`
    vs `tech-contact`):
    - `required_tag_keys` = **union** of both sets.
-   - Append a finding via `apex_session(action="finding") <project> --add
-     "Tag policy drift: deny=<list> modify=<list>; deployment must emit
-     both sets to satisfy both layers." --json`.
+   - Append a finding via `apex_session({ "workspace": "<absolute-workspace-path>", "action": "finding", "args": ["<project>", "--add", "Tag policy drift: deny=<list> modify=<list>; deployment must emit both sets to satisfy both layers.", "--json"] })`.
    - Set `tag_contract.drift_detected = true` in the artifact JSON.
 5. **NEVER** synthesise tag keys from parametric knowledge or
    abbreviate (`technical-contact` → `tech-contact`) — every key
@@ -213,14 +211,20 @@ previously said the gate was blocked.
 The example's policy-derived values require evidence from Step 1b; do not copy its allow-list or `true`
 co-location flag from a project preference. Confirmed project choices do not resolve missing policy evidence.
 
-### Step 4: Record decisions in `apex-recall`
+### Step 4: Record decisions in `apex_session`
 
-One `apex_session(action="decide")` (`--key … --value …`) call per confirmation:
+Record the confirmed values via `apex_session`:
 
-```bash
-apex_session(action="decide") <project> --key required_rg_tags        --value "<comma-separated keys (casing)>" --json
-apex_session(action="decide") <project> --key allowed_locations       --value "<region(s)> (confirmed against effective policy evidence)" --json
-apex_session(action="decide") <project> --key rg_resource_same_region --value "<true|false> (RG + regional resources)" --json
+```json
+apex_session({
+  "workspace": "<absolute-workspace-path>",
+  "action": "batch",
+  "operations": [
+    { "action": "decide", "args": ["<project>", "--key", "required_rg_tags", "--value", "<comma-separated keys (casing)>", "--json"] },
+    { "action": "decide", "args": ["<project>", "--key", "allowed_locations", "--value", "<region(s)> (confirmed against effective policy evidence)", "--json"] },
+    { "action": "decide", "args": ["<project>", "--key", "rg_resource_same_region", "--value", "<true|false> (RG + regional resources)", "--json"] }
+  ]
+})
 ```
 
 ### Step 5: Handle "Unknown — block" answers
@@ -243,8 +247,12 @@ invoke `markdownlint-cli2` directly against `agent-output/**` (see [`../../apex-
 
 ### Step 7: Checkpoint And Review
 
-```bash
-apex_session(action="checkpoint") <project> 3_5 phase_2_7_resolution --json
+```json
+apex_session({
+  "workspace": "<absolute-workspace-path>",
+  "action": "checkpoint",
+  "args": ["<project>", "3_5", "phase_2_7_resolution", "--json"]
+})
 ```
 
 Run Phase 2.5 on the resolved artifact bytes, or reuse only a review whose

@@ -125,6 +125,6 @@ Enforce four coexistence invariants:
    - `## 🏛️ Architecture`
    - `## 📄 Generated Artifacts`
    - `## 🔗 Related Resources`
-2. **Zero Delivery-Step Completion Claims**: State explicitly under `## ✅ Workflow Progress` that the directory is a standalone `apex-rfi-rfp` pursuit package and **no numbered delivery step completion is asserted**. Never call `apex_session(action="complete_step")` or `apex_session(action="transition")` (`--complete`) to manufacture delivery progress.
+2. **Zero Delivery-Step Completion Claims**: State explicitly under `## ✅ Workflow Progress` that the directory is a standalone `apex-rfi-rfp` pursuit package and **no numbered delivery step completion is asserted**. Never call `apex_session(action="complete_step")` or `apex_session(workspace="<abs-workspace>", action="transition", args=["<project>","--complete"])` to manufacture delivery progress.
 3. **Reserved Filename Prohibition**: Never create or overwrite `01-requirements.md`, `02-architecture-assessment.md`, `03-des-cost-estimate.md`, `04-governance-constraints.md`, `04-implementation-plan.md`, or `07-*.md` inside a pursuit package. If the customer later awards the bid and transitions to IaC delivery, `APEX` starts or adopts a formal delivery project cleanly.
 4. **Validator Delegation**: Never run `markdownlint-cli2` directly against `agent-output/**`. Use `apex_iac(action="check_h2_order", artifact="README.md", targetPath="agent-output/<project>/README.md")` for `README.md` H2 sanity checks and `scripts/verify_pursuit_package.py` for pursuit-specific invariants.

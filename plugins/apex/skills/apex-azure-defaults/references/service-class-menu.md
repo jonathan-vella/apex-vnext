@@ -102,7 +102,7 @@ Use `ask_user` for the operational relational data store
 - Other / unsure.
 
 Record the answer with
-`apex_session(action="decide")` (`<project> --key relational_db --value <choice> --json`).
+`apex_session(workspace="<abs-workspace>", action="decide", args=["<project>","--key","relational_db","--value","<choice>","--json"])`.
 
 ## 3e. Non-relational data store
 
@@ -203,12 +203,20 @@ After the batch returns, persist outcomes:
    [existing-workload intake](existing-workload-intake.md) when evidence is supplied.
 3. Record the mandatory elicitation flag (always, regardless of pins):
 
-```bash
-apex_session(action="decide") <project> --key sku_preferences_captured --value true --json
+```json
+apex_session({
+  "workspace": "<absolute-workspace-path>",
+  "action": "decide",
+  "args": ["<project>", "--key", "sku_preferences_captured", "--value", "true", "--json"]
+})
 ```
 
 4. Record any pinned answers as durable decisions (one per pin):
 
-```bash
-apex_session(action="decide") <project> --decision "User pinned <class>=<sku>" --rationale "<user note>" --step 1 --json
+```json
+apex_session({
+  "workspace": "<absolute-workspace-path>",
+  "action": "decide",
+  "args": ["<project>", "--decision", "User pinned <class>=<sku>", "--rationale", "<user note>", "--step", "1", "--json"]
+})
 ```

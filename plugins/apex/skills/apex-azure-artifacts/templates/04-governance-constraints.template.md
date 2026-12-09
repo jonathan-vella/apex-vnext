@@ -86,8 +86,7 @@ for the full envelope shape and consumer protocol.
 
 **Mandatory fields**: `discovery_status`, `discovered_at`, `scope`,
 `api_versions`, `page_counts`, `completeness_signature`, `ttl_days`.
-Schema enforced by
-[`server/schemas/governance-constraints.schema.json`](../../../server/schemas/governance-constraints.schema.json).
+Schema enforced by `server/schemas/governance-constraints.schema.json` (`apex_governance(action="validate_snapshot")`).
 
 ### Policy Definition Analysis
 

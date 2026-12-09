@@ -176,7 +176,7 @@ implementation continuation. All other paths retain the normal pricing gate belo
    (`status`, `region`, `monthly_total`, `yearly_total`, `file_path`,
    `confidence`). **Do NOT paste subagent JSON inline** in your reply
    or your artifact prose.
-   **Checkpoint** (MANDATORY): `apex_session(action="checkpoint")` (`<project> <step> phase_<n>_pricing --json`)
+   **Checkpoint** (MANDATORY): `apex_session(workspace="<abs-workspace>", action="checkpoint", args=["<project>","<step>","phase_<n>_pricing","--json"])`
 4. **Read the JSON file** from `output_path` to populate your
    step-owned artifact(s). Copy figures **verbatim** — do NOT round,
    adjust, or "correct" them.

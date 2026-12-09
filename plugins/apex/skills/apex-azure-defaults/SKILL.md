@@ -88,10 +88,11 @@ request that fails in the Copilot runtime (`Sampling for azure-mcp did not compl
 
 ## Validation
 
-Run via `apex-mcp`:
+Run via `apex-mcp` and the bundled AVM version validator (resolve `PLUGIN_ROOT` via `apex_health` `roots.pluginRoot`):
 
-- `apex_iac(action="validate_security_baseline", workspace=<absWorkspace>, project="<project>")`
-- `apex_iac(action="validate_avm_pins", workspace=<absWorkspace>, targetPath="agent-output/<project>/04-iac-contract.json", mode="freeze")`
+- `apex_iac(action="validate_security_baseline", workspace=<absWorkspace>, projectDir="infra/<tool>/<project>")`
+- `node "$PLUGIN_ROOT/server/scripts/validate-avm-module-versions.mjs" --mode=freeze "agent-output/<project>/04-iac-contract.json"` (contract & source AVM version pins)
+- `apex_iac(action="validate_avm_pins", workspace=<absWorkspace>, patterns=["agent-output/<project>/04-implementation-plan.md"], mode="freeze")` (plan Markdown AVM pins)
 - `apex_cost(action="validate_sku_manifest", workspace=<absWorkspace>, project="<project>")`
 
 Then run `bicep build` and `bicep lint`, or `terraform fmt -check` and

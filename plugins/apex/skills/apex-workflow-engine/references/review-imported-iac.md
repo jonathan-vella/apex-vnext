@@ -158,8 +158,8 @@ Create or update the run directory under `agent-output/{project}/`.
 Required setup:
 
 1. Create `agent-output/{project}/` if missing.
-2. Run `apex_session(action="show")` (`{project} --json`); recover existing state or initialize
-  a genuinely new project with `apex_session(action="init")` (`{project} --json`). Do not edit
+2. Run `apex_session(workspace="<abs-workspace>", action="show", args=["{project}","--json"])`; recover existing state or initialize
+  a genuinely new project with `apex_session(workspace="<abs-workspace>", action="init", args=["{project}","--json"])`. Do not edit
   session-state JSON directly or mark unreviewed intake artifacts complete.
 3. Create `agent-output/{project}/00-handoff.md` summarizing source, tool, and scope.
 4. Create `agent-output/{project}/01-requirements.md` from:

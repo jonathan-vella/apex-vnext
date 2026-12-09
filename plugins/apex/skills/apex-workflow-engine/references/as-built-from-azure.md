@@ -279,8 +279,8 @@ Using the discovered data and user answers, create these files in `agent-output/
 
 ### 5.1 Session State
 
-Run `apex_session(action="show")` (`{project} --json`). Recover existing work before considering
-`apex_session(action="init")` (`{project} --json`). Record discovered facts and their provenance
+Run `apex_session(workspace="<abs-workspace>", action="show", args=["{project}","--json"])`. Recover existing work before considering
+`apex_session(workspace="<abs-workspace>", action="init", args=["{project}","--json"])`. Record discovered facts and their provenance
 through supported recall commands. Never write session-state JSON directly.
 Synthesized artifacts are evidence, not completed steps, review passes, or human
 approvals. Reconcile missing reviews and approvals through the named owners

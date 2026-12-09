@@ -100,7 +100,7 @@ infra/bicep/{project-name}/
 ### Raw Resource Exceptions
 
 One row per resource emitted without an AVM module, per
-[cost-alerts-baseline.md](../../apex-azure-defaults/references/cost-alerts-baseline.md#raw-resource-exception-record).
+`apex-azure-defaults` (`cost-alerts-baseline.md` § Raw Resource Exception Record).
 Write `_None._` when every resource uses AVM.
 
 | Resource                      | Stack   | Scope   | Evidence URL | Rationale   | Review After |

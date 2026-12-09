@@ -31,7 +31,7 @@ Load this file only when **any** of these conditions hold:
 
 Pass 1 is always run when deep review is active; passes 2 and 3 cascade
 per the early-exit gate above. Log skipped passes via
-`apex_session(action="review_audit")` (`<project> <step> --json`).
+`apex_session(workspace="<abs-workspace>", action="review_audit", args=["<project>","<step>","--json"])`.
 
 ## Recommended tier shape (read from `opt_in_matrix`)
 

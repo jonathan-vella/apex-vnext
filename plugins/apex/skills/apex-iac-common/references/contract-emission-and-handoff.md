@@ -151,7 +151,7 @@ Do not invent an `Email` kind to bypass anomaly requirements. Retain provider/ve
 Run the explicit artifact-path commands below on the finalized batch, not a bare project name. A zero-file result
 does not validate a project. For related checks use the actual plan path for `validate:plan-avm-pins`, contract path
 for `validate:avm-versions:freeze`, and project directory for `validate:sku-iac-coverage`.
-Use `apex_session(action="decisions")` (`--project <project> --json`) and `.session.open_findings` from `show`; do not guess aliases.
+Use `apex_session(workspace="<abs-workspace>", action="decisions", args=["--project","<project>","--json"])` and `.session.open_findings` from `show`; do not guess aliases.
 Keep terminal programs explicit (`python3 -c`, `node --input-type=module -e`); bare language snippets are not shell code.
 Confirm installed diagram icon classes before writing imports; preserve embedded SVG assets and inspect rendered output.
 Recipient arrays contain plain email addresses, not Markdown links.
@@ -164,7 +164,7 @@ The subagent generates the hashes with `--metadata`. Never restamp an older revi
 `--supporting-input` rejects mutable parent-owned files (`sku-manifest.json`, `*-decisions.json`, `00-handoff.md`,
 `README.md`, recall state); strict verification rejects them in existing reviews.
 
-After each plan edit during an unapproved draft, keep `plan_ref.sha256` and `l1m_ref.sha256` synchronized with the current SHA-256 digests of `04-implementation-plan.md` and `04-governance-constraints.json` (never re-stamp an already approved plan without owner re-approval). `apex_iac(action="validate_contract_consistency")` also requires every resource without an AVM
+After each plan edit during an unapproved draft, keep `plan_ref.sha256` and `l1m_ref.sha256` synchronized with the current SHA-256 digests of `04-implementation-plan.md` and `04-policy-property-map.json` (never re-stamp an already approved plan without owner re-approval). `apex_iac(action="validate_contract_consistency")` also requires every resource without an AVM
 module entry to have a row in the plan's `### Raw Resource Exceptions` section.
 
 The review brief includes these provider constraints, exact input/output paths and actual validator commands/results.
@@ -174,13 +174,13 @@ semantic feasibility. Do not increase the auto-fix cap or suppress later valid f
 
 ## Phase 1 — Contract Integrity Gate (MANDATORY)
 
-Run before any code-generation work via `apex-mcp`:
+Run before any code-generation work via `apex-mcp` (passing explicit `workspace` and `patterns` so missing files fail closed):
 
-- `apex_iac(action="validate_contract", targetPath="agent-output/{project}/04-iac-contract.json")`
-- `apex_iac(action="validate_contract_consistency", targetPath="agent-output/{project}/04-iac-contract.json")`
-- `apex_iac(action="validate_policy_map", targetPath="agent-output/{project}/04-policy-property-map.json")`
+- `apex_iac(workspace="<absolute-workspace-path>", action="validate_contract", patterns=["agent-output/{project}/04-iac-contract.json"])`
+- `apex_iac(workspace="<absolute-workspace-path>", action="validate_contract_consistency", patterns=["agent-output/{project}/04-iac-contract.json"])`
+- `apex_iac(workspace="<absolute-workspace-path>", action="validate_policy_map", patterns=["agent-output/{project}/04-policy-property-map.json"])`
 
-Any validation failure ⇒ STOP. Run `apex_iac(action="validate_environment_manifest", targetPath="agent-output/{project}/04-environment-manifest.json")` too if
+Any validation failure ⇒ STOP. Run `apex_iac(workspace="<absolute-workspace-path>", action="validate_environment_manifest", patterns=["agent-output/{project}/04-environment-manifest.json"])` too if
 the workload uses identity / app regs / alerts / budgets.
 
 Cross-check module source + version pins in `modules.<tool>[]` against
@@ -283,9 +283,9 @@ tree unless `tree_hash` mismatches.
 apex_iac({
   "workspace": "<absolute-workspace-path>",
   "action": "validate_handoff",
-  "targetPath": "agent-output/{project}/05-iac-handoff.json"
+  "patterns": ["agent-output/{project}/05-iac-handoff.json"]
 })
 ```
 
 `validation_summary.verdict != APPROVED` or any handoff validator error
-blocks `apex_session(action="complete_step", args=["<project>", "5", "--json"])`.
+blocks `apex_session({ "workspace": "<absolute-workspace-path>", "action": "complete_step", "args": ["<project>", "5", "--json"] })`.
