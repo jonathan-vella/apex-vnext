@@ -236,7 +236,7 @@ export function createApexMcpServer(): McpServer {
           .array(z.string())
           .optional()
           .describe(
-            "Positional and flag arguments passed to the apex-recall subcommand. Common patterns: decide=['<project>', '--key', '<k>', '--value', '<v>'] or ['<project>', '--decision', '<text>', '--rationale', '<why>', '--step', '<step>']; decisions=['<project>']; checkpoint=['<project>', '<step>', '<phase>', '--sync-assessment']; transition=['<project>', '--from-step', '<n>', '--to-step', '<m>', '--complete'].",
+            "Positional and flag arguments passed to the apex-recall subcommand. Common patterns: decide=['<project>', '--key', '<k>', '--value', '<v>'] or ['<project>', '--decision', '<text>', '--rationale', '<why>', '--step', '<step>']; decisions=['--project', '<project>']; checkpoint=['<project>', '<step>', '<phase>', '--sync-assessment']; transition=['<project>', '--from-step', '<n>', '--to-step', '<m>', '--complete'].",
           ),
         operations: z
           .array(

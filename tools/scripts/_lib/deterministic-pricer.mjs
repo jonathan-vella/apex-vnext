@@ -720,22 +720,42 @@ export function buildAndPublishEstimate({
   // Archive prior FAILED 02-cost-estimate*.json residue in the project root so Gate 2 transition never fails on step2_residue.
   if (published?.estimate?.status === "COMPLETE") {
     try {
-      const projRoot = path.resolve(cwd, "agent-output", preflight.normalized.project_name);
-      if (fs.existsSync(projRoot) && fs.statSync(projRoot).isDirectory()) {
-        const archiveDir = path.join(projRoot, "_meta", "archive");
-        for (const entry of fs.readdirSync(projRoot)) {
-          if (!/^02-cost-estimate.*\.json$/i.test(entry)) continue;
-          const candidate = path.join(projRoot, entry);
-          if (path.resolve(candidate) === path.resolve(effectiveOutput)) continue;
-          try {
-            const doc = JSON.parse(fs.readFileSync(candidate, "utf8"));
-            if (doc?.status === "FAILED") {
-              fs.mkdirSync(archiveDir, { recursive: true });
-              const dest = path.join(archiveDir, entry);
-              if (!fs.existsSync(dest)) fs.renameSync(candidate, dest);
+      const projName = String(preflight.normalized.project_name ?? "").trim();
+      const safeProjectSegment =
+        projName.length > 0 &&
+        projName !== "." &&
+        projName !== ".." &&
+        /^[A-Za-z0-9._-]+$/.test(projName);
+      if (safeProjectSegment) {
+        const projRoot = resolveWorkspacePath(path.join("agent-output", projName), cwd);
+        if (fs.existsSync(projRoot) && !fs.lstatSync(projRoot).isSymbolicLink() && fs.statSync(projRoot).isDirectory()) {
+          const archiveDir = resolveWorkspacePath(path.join("agent-output", projName, "_meta", "archive"), cwd);
+          for (const entry of fs.readdirSync(projRoot)) {
+            if (!/^02-cost-estimate.*\.json$/i.test(entry)) continue;
+            const candidate = resolveWorkspacePath(path.join("agent-output", projName, entry), cwd);
+            if (path.resolve(candidate) === path.resolve(effectiveOutput)) continue;
+            try {
+              if (fs.lstatSync(candidate).isSymbolicLink()) continue;
+              const doc = JSON.parse(fs.readFileSync(candidate, "utf8"));
+              if (doc?.status === "FAILED") {
+                fs.mkdirSync(archiveDir, { recursive: true });
+                let dest = resolveWorkspacePath(path.join("agent-output", projName, "_meta", "archive", entry), cwd);
+                if (fs.existsSync(dest)) {
+                  const stem = entry.replace(/\.json$/i, "");
+                  let suffix = 1;
+                  while (fs.existsSync(dest)) {
+                    dest = resolveWorkspacePath(
+                      path.join("agent-output", projName, "_meta", "archive", `${stem}-${suffix}.json`),
+                      cwd,
+                    );
+                    suffix++;
+                  }
+                }
+                fs.renameSync(candidate, dest);
+              }
+            } catch {
+              // leave non-JSON, escaping, or unreadable files untouched
             }
-          } catch {
-            // leave non-JSON or unreadable files untouched
           }
         }
       }
