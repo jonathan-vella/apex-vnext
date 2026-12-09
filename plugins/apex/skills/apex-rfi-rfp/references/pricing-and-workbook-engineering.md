@@ -83,10 +83,10 @@ Never assume the first tab in `xl/workbook.xml` maps to `xl/worksheets/sheet1.xm
 
 ### Customer Schedule OOXML Preservation (`--compare-template`, `RD-04`)
 
-For `bafo_customer_schedule`, run:
+For `bafo_customer_schedule`, run (resolving `PLUGIN_ROOT` via `apex_health` `roots.pluginRoot`):
 
 ```bash
-python3 .github/skills/apex-rfi-rfp/scripts/xlsx_ast_cache.py \
+python3 "$PLUGIN_ROOT/skills/apex-rfi-rfp/scripts/xlsx_ast_cache.py" \
   --workbook agent-output/<project>/deliverables/bafo-schedule.xlsx \
   --compare-template agent-output/<project>/source-archive/customer-schedule.xlsx \
   --report agent-output/<project>/_meta/bafo-xlsx-audit.json
