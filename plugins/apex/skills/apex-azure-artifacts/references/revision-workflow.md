@@ -39,7 +39,7 @@ artifact Markdown validation remains delegated to the hook and Challenger.
 bump, > 50 % of lines changed). When taking the exception, log it:
 
 ```bash
-apex-recall decide <project> \
+apex_session(action="decide") <project> \
   --decision "Full rewrite of <artifact-filename>" \
   --rationale "<H2 reorder | template bump | >50% lines changed>" \
   --step <N> --json

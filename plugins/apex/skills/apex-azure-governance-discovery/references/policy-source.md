@@ -25,7 +25,7 @@ Do not render its synthetic subscription as a real target or create a tenant-ver
 Record the actual source answer and its existing request provenance:
 
 ```bash
-apex-recall policy-source <project> --assumed-corp \
+apex_session(action="policy_source") <project> --assumed-corp \
   --owner "<actual-owner-role>" --request-id "<actual-request-id>" --environment dev --json
 ```
 
@@ -46,7 +46,7 @@ For private/anonymized projects, do not persist identifying native answers in pr
 Use the managed capture command with the actual response instead:
 
 ```bash
-apex-recall policy-source <project> --tenant "<confirmed-tenant-guid>" \
+apex_session(action="policy_source") <project> --tenant "<confirmed-tenant-guid>" \
   --subscription "<confirmed-subscription-guid>" --authorize-policy-read \
   --owner "<actual-owner-role>" --request-id "<actual-request-id>" --environment dev --json
 ```
@@ -64,8 +64,8 @@ Changing scope supersedes the captured input and invalidates earlier evidence; i
 Resolve existing paths and verify the current tenant without displaying identifying values:
 
 ```bash
-apex-recall policy-source <project> --show-private-scope --json
-apex-recall policy-source <project> --verify-tenant --json
+apex_session(action="policy_source") <project> --show-private-scope --json
+apex_session(action="policy_source") <project> --verify-tenant --json
 ```
 
 A tenant mismatch blocks; do not log in, change credentials or choose the active subscription.

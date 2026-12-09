@@ -6,7 +6,7 @@ Canonical question set for the IaC Planner's Phase 3.5 batched
 `ask_user` panel. Replaces the previous freeform Phase 1.5
 deployment-context prompt and the Phase 3.5 deployment-strategy gate's
 loose tail with a single structured panel. Every answer persists via
-`apex-recall decide --key <id> --value <choice>` so downstream CodeGen
+`apex_session(action="decide")` (`--key <id> --value <choice>`) so downstream CodeGen
 phases can consume it without re-asking.
 
 ## When the Planner reads this file
@@ -92,7 +92,7 @@ phases can consume it without re-asking.
 For each answer the user gives:
 
 ```bash
-apex-recall decide <project> \
+apex_session(action="decide") <project> \
   --key {persistence_key} \
   --value {chosen_option} \
   --rationale "Phase 3.5 design panel" \
@@ -106,7 +106,7 @@ free-text `ask_user` to capture the custom value, then persist as
 
 ## Downstream consumer impact table
 
-| Persistence key        | 06b-Bicep CodeGen Phase      | 06t-Terraform CodeGen Phase  | 07b/07t Deploy Phase |
+| Persistence key        | apex:codegen Phase      | apex:codegen Phase  | 07b/07t Deploy Phase |
 | ---------------------- | ---------------------------- | ---------------------------- | -------------------- |
 | `identity_model`       | Phase 2 (scaffold + modules) | Phase 2 (scaffold + modules) | — (read-only)        |
 | `public_edge_auth`     | Phase 2 (edge modules)       | Phase 2 (edge modules)       | — (read-only)        |
@@ -120,7 +120,7 @@ free-text `ask_user` to capture the custom value, then persist as
   into multiple turns.
 - Recommended defaults are pre-selected; the user clicks to confirm or
   change.
-- If `apex-recall show` already records a value for one of these keys
+- If `apex_session(action="show")` already records a value for one of these keys
   (e.g. from a resume), omit that question from the panel.
 - Do not ask for `identity_model` when the project has zero compute
   resources; default to `none` and persist that.
@@ -128,7 +128,7 @@ free-text `ask_user` to capture the custom value, then persist as
   `02-architecture-assessment.md` for a stated value of each key (for
   example system-assigned identity) and add it to that option's
   description as "Architecture assessment: {value}". When the answer
-  differs, record the deviation with `apex-recall decide --decision
+  differs, record the deviation with `apex_session(action="decide") --decision
   "{key} deviates from architecture: {old} -> {new}" --step 4` and in
   the plan's decision table.
 

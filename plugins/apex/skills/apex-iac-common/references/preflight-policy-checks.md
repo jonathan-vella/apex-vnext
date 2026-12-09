@@ -2,16 +2,15 @@
 
 # Preflight Policy Checks — Deploy Agent Detail
 
-Per-policy preflight rules and jq snippets used by the deploy agents
-([`07b-bicep-deploy`](../../../agents/07b-bicep-deploy.agent.md) and
-[`07t-terraform-deploy`](../../../agents/07t-terraform-deploy.agent.md))
-during their Preflight Validation Workflow.
+Per-policy preflight rules and jq snippets used by the unified deploy agent
+([`apex:deploy`](../../../com.github.copilot/agents/deploy.agent.md) and [`apex:policy-precheck-subagent`](../../../com.github.copilot/agents/policy-precheck-subagent.agent.md))
+during its Preflight Validation Workflow.
 
 ---
 
 ## Step 2 — Bicep/Terraform skip-validation shortcut
 
-When `apex-recall show <project> --json` confirms
+When `apex_session(action="show")` (`<project> --json`) confirms
 `steps.5.status == "complete"` and the IaC files have not changed since
 Step 5, the deploy agent may skip the Step 2 `bicep build` /
 `terraform validate` call to avoid redundant work. The generated
@@ -23,7 +22,7 @@ for this purpose.
 Keys in `session.steps` are **strings** — no `tonumber` coercion:
 
 ```bash
-apex-recall show <project> --json \
+apex_session(action="show") <project> --json \
   | jq -r '.session.steps["5"].status // "missing"'
 ```
 
@@ -35,7 +34,7 @@ absent step.
 For multi-step status reads (e.g. checking both Steps 5 and 6):
 
 ```bash
-apex-recall show <project> --json \
+apex_session(action="show") <project> --json \
   | jq '.session.steps
         | to_entries[]
         | select(.key == "5" or .key == "6")

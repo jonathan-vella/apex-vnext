@@ -72,7 +72,7 @@ this three-step escalation:
 1. **Record the conflict** via apex-recall:
 
    ```bash
-   apex-recall decide <project> \
+   apex_session(action="decide") <project> \
      --key governance_trace.reconciliation_status \
      --value escalated_to_step-2 \
      --rationale "Reconciliation must_fix vs approved architecture: <finding_id>" \
@@ -111,7 +111,7 @@ approved architecture decision (i.e. the fix is contained in
 - Before completion, require current review evidence with no unresolved `must_fix`. Derive the Governance handoff's
    open findings from the Governance review, not copied Architecture status. After closure and approval, resolve the
    Planner destination from the registry: `IaC Planner`. While the review allowance is exhausted, the immediate
-   recovery owner is the interactive parent; `10-Challenger` is optional manual recovery.
+   recovery owner is the interactive parent; `rubber-duck` is optional manual recovery.
    Downstream ownership/cost reconciliation is not evidence of completed remediation.
 
 ## Final handoff checklist
@@ -131,13 +131,13 @@ latest review path and prior finding IDs, including any successor ID and its unc
 - **Blocker closure**: compare every Governance must-fix ID with current independent review evidence. Retain IDs
    as awaiting verification until closure is verified. Accepted dispositions alone cannot remove them.
 - **Routing**: the immediate owner must match the current blocker. An exhausted review budget requires human
-   `10-Challenger` selection; `IaC Planner` is only the later destination after closure and approval.
+   `rubber-duck` selection; `IaC Planner` is only the later destination after closure and approval.
    When corrections remain, return to `Governance` first to finalize them against evidence; only then request
    explicitly authorized verification of frozen bytes. Do not alternate owners merely to rediscover known corrections.
 - **Consistency**: do not emit "None" in open findings when Governance still has unverified must-fix findings.
    Do not copy Architecture's review outcome into Governance's open-findings section.
    Reconcile Key Decisions as well as verification prose; a corrected paragraph cannot override a contradictory summary.
-- **Evidence recovery**: query `apex-recall show` directly or a captured existing result with its actual schema.
+- **Evidence recovery**: query `apex_session(action="show")` directly or a captured existing result with its actual schema.
    Never probe an invented file and suppress errors with `|| true`. Missing/truncated context remains unresolved;
    recover the required fields, and distinguish absent fields from values selected at the wrong JSON level.
    Decisions, open findings and per-step status live under `.session`, not at the root. Use the
@@ -165,7 +165,7 @@ Run strict review verification before presenting the approval gate, using the ex
 node "$PLUGIN_ROOT/server/scripts/validate-challenger-findings.mjs" --verify-cache <selected-findings-path>
 ```
 
-`--verify-cache` belongs to this Node validator, not `apex-recall show`, `complete-step` or `transition`.
+`--verify-cache` belongs to this Node validator, not `apex_session(action="show")`, `complete-step` or `transition`.
 The completion commands invoke strict validation internally; schema validation and an artifact SHA comparison alone
 do not verify the complete review cache contract. Reuse the successful result while its inputs remain unchanged.
 If a required reference read returns no content, recover the named section rather than assuming it was loaded.
@@ -185,7 +185,7 @@ After explicit completion approval, select the actual authorized later pass with
 use transition only when starting the next step is also approved. Example from the workspace root:
 
 ```bash
-apex-recall complete-step <project> 3_5 \
+apex_session(action="complete_step") <project> 3_5 \
    --governance-review agent-output/<project>/challenge-findings-governance-constraints-pass<N>.json \
    --governance-review-reason "<authorization reference and reason for using the corrected-input review>" --json
 ```

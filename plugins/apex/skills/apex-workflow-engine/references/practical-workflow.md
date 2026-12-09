@@ -174,7 +174,7 @@ Private policy-backed reviews freeze opaque private supporting references and ev
 New projects initialized with recall adopt this contract. For an existing project:
 
 ```bash
-apex-recall decide <project> --adopt-workflow practical-v1 --dry-run --json
+apex_session(action="decide") <project> --adopt-workflow practical-v1 --dry-run --json
 ```
 
 This reports legacy decisions/consumed attempts without writing. Actual owner-approved
@@ -218,7 +218,7 @@ For a review, freeze that JSON projection as a supporting input. Use existing
 `record-review.mjs --preflight --request <request.json>`, then:
 
 ```bash
-apex-recall review-audit <project> <step> --review-request <request.json> \
+apex_session(action="review_audit") <project> <step> --review-request <request.json> \
   --attempt-kind invocation --attempt-outcome started --json
 ```
 

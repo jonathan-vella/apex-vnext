@@ -3,7 +3,7 @@
 # `discover.py` Output Handling
 
 `Governance` Phase 1 calls
-`.github/skills/apex-azure-governance-discovery/scripts/discover.py` via
+`skills/apex-azure-governance-discovery/scripts/discover.py` via
 `run_in_terminal`. The script is pure ETL — never wrap it in a subagent.
 This reference documents stdout shape, exit codes, anti-patterns, and
 the discovery-signature persistence contract.
@@ -83,7 +83,7 @@ the next invocation:
 ```bash
 SIG=$(jq -r '.discovery_metadata.completeness_signature' \
   agent-output/{project}/04-governance-constraints.json)
-apex-recall decide {project} --key discovery_signature --value "$SIG" --json
+apex_session(action="decide") {project} --key discovery_signature --value "$SIG" --json
 ```
 
 This MUST run on BOTH the live `discover.py` path and the cached

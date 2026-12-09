@@ -4,14 +4,14 @@
 
 This reference is loaded on demand by `iac-planner.agent.md` during
 Phase 4.4. It documents the AVM module version freeze gate that runs
-before `apex-recall complete-step 4` and protects downstream CodeGen
+before `apex_session(action="complete_step")` (`4`) and protects downstream CodeGen
 (06b/06t) and Deploy (07b/07t) agents from pinning unpublished or stale
 AVM module versions.
 
 ## When to run
 
 Immediately before recording `plan_status=APPROVED` for the project and
-running `apex-recall complete-step 4`.
+running `apex_session(action="complete_step")` (`4`).
 
 > Module existence + lifecycle (`Available` vs `Proposed`/`Orphaned`) is
 > resolved earlier, in Phase 2, against the local AVM module index. See
@@ -21,15 +21,23 @@ running `apex-recall complete-step 4`.
 
 ## Command
 
-```bash
-# Contract JSON validator (existing)
-npm run validate:avm-versions:freeze -- agent-output/{project}/04-iac-contract.json
+Validate both the contract JSON and the plan Markdown via `apex-mcp`:
 
-# Plan markdown validator (catches stale pins in Implementation Tasks YAML)
-npm run validate:plan-avm-pins -- agent-output/{project}/04-implementation-plan.md
+```json
+apex_iac({
+  "workspace": "<absolute-workspace-path>",
+  "action": "validate_avm_pins",
+  "targetPath": "agent-output/{project}/04-iac-contract.json",
+  "mode": "freeze"
+})
 ```
 
-Both validators are mandatory before `apex-recall complete-step 4`.
+```bash
+# Plan markdown validator (catches stale pins in Implementation Tasks YAML)
+node "$PLUGIN_ROOT/server/scripts/validate-plan-avm-pins.mjs" "agent-output/{project}/04-implementation-plan.md"
+```
+
+Both validators are mandatory before `apex_session(action="complete_step", args=["<project>", "4", "--json"])`.
 The contract validator covers `modules.bicep[].version` and
 `modules.terraform[].version`; the plan validator covers every
 `avm: avm/res/...:X.Y.Z` line in the markdown (Resource Inventory table,
@@ -99,7 +107,7 @@ Then persist the exception via apex-recall so audit + as-built can
 trace it:
 
 ```bash
-apex-recall decide <project> \
+apex_session(action="decide") <project> \
   --key avm_pin_exception \
   --value '{"module":"<source>","pinned":"<v>","latest":"<v>","review_after":"<date>"}' \
   --rationale "<regression summary>" \
@@ -124,10 +132,10 @@ Do not silently downgrade or proceed.
 ## Checkpoint + complete-step
 
 ```bash
-apex-recall checkpoint <project> 4 phase_4_4_avm_freeze --json
-apex-recall complete-step <project> 4 --json
+apex_session(action="checkpoint") <project> 4 phase_4_4_avm_freeze --json
+apex_session(action="complete_step") <project> 4 --json
 ```
 
-`apex-recall complete-step 4` is forbidden before this gate returns
+`apex_session(action="complete_step")` (`4`) is forbidden before this gate returns
 exit 0 (or until every blocking finding has been resolved via Option 1
 or Option 2).

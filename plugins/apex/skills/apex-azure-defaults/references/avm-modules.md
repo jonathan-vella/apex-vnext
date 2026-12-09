@@ -18,12 +18,12 @@
 >   do not emit a raw-resource exception. `avm get` on an unknown version returns `status: 422` (HTTP 404), and
 >   `azurerm get` returns `status: 200` even for unknown types: empty `arguments` plus a "Documentation not
 >   found" `summary` means the resource type does not exist.
-> - **Validator:** `npm run validate:avm-versions:freeze` (planner agents
->   MUST call this before `apex-recall complete-step 4`).
+> - **Validator:** `apex_iac(action="validate_avm_pins", mode="freeze")` (planner agents
+>   MUST call this before `apex_session(action="complete_step", args=["<project>", "4", "--json"])`).
 >
 > Stale pins are allowed ONLY via a `pin_policy.mode = "exception"` block
 > in `04-iac-contract.json` with rationale + evidence + `review_after`.
-> See `tools/schemas/iac-contract.schema.json` → `$defs.pinPolicy`.
+> See `server/schemas/iac-contract.schema.json` → `$defs.pinPolicy`.
 
 ## Common AVM Modules (Bicep)
 
@@ -54,7 +54,7 @@
    A 404 here is the only valid basis for a "no AVM module" conclusion.
 2. MCP (parameters only): mcp_bicep_list_avm_metadata -> module parameters and outputs.
    It can omit published modules, so never use it to decide a module does not exist.
-3. Validator:       npm run validate:avm-versions   (runs the same lookup with caching)
+3. Validator:       apex_iac(action="validate_avm_pins")   (runs the same lookup with caching)
 ```
 
 ### AVM Usage Pattern

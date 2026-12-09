@@ -98,10 +98,9 @@ and 2 means a read/command error that blocks validation. Do not hide errors with
 ## Cmd 5: Phase 2 — Validate artifacts
 
 Run **once** after all annotations are done. Validates JSON parse +
-remaining-placeholder count. Artifact markdown lint (H2 order, etc.) is owned
-by the lefthook `artifact-validation` pre-commit hook and the `10-Challenger`
-review — do not run `npm run lint:artifact-templates` here (see
-[`agent-authoring.instructions.md`](../../../instructions/agent-authoring.instructions.md#no-direct-markdownlint-on-agent-output-rule)).
+remaining-placeholder count. Check H2 heading order via `apex_iac(action="check_h2_order")`
+and validate content via `rubber-duck` review — do not run `markdownlint-cli2` directly against
+`agent-output/**` (see [`../../apex-azure-artifacts/SKILL.md`](../../apex-azure-artifacts/SKILL.md)).
 
 ```bash
 python3 -m json.tool agent-output/{project}/04-governance-constraints.json > /dev/null
@@ -141,12 +140,12 @@ Only after current required evidence/reviews, resolved blockers and explicit
 human approval. A summary, file presence or zero blocker count is not completion.
 
 ```bash
-apex-recall complete-step {project} 3_5 --json
+apex_session(action="complete_step") {project} 3_5 --json
 ```
 
 ## Cmd 8: Phase 1 — Bulk-record blocker findings (Phase 5 optimisation)
 
-Replaces 10–30 per-finding `apex-recall finding --add` calls with a
+Replaces 10–30 per-finding `apex_session(action="finding")` (`--add`) calls with a
 single pipe. Use immediately after Cmd 1 (discovery) on subscriptions
 with non-trivial Deny-policy counts.
 
@@ -155,7 +154,7 @@ with non-trivial Deny-policy counts.
 # The literal '-' arg means "read from stdin"; the pipe is mandatory.
 jq -c '[.findings[] | select(.classification=="blocker") | "Deny: " + .display_name]' \
   agent-output/{project}/04-governance-constraints.json \
-  | apex-recall finding {project} --add-many - --json
+  | apex_session(action="finding") {project} --add-many - --json
 ```
 
 Empty-blocker subscriptions are a no-op (`{"appended": 0}`). Findings

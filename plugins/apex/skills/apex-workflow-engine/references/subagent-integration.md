@@ -106,7 +106,7 @@ worker's compact summary), the parent agent MUST:
 2. Record the artifact in session state via:
 
    ```bash
-   apex-recall checkpoint <project> <step> <phase-tag> --json
+   apex_session(action="checkpoint") <project> <step> <phase-tag> --json
    ```
 
    `apex-recall` has no dedicated `artifact` subcommand; the existing

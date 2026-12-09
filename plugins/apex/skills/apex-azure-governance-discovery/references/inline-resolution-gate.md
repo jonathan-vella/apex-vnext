@@ -124,7 +124,7 @@ Resolution rules:
 4. If they **differ** (transcription drift, e.g. `technical-contact`
    vs `tech-contact`):
    - `required_tag_keys` = **union** of both sets.
-   - Append a finding via `apex-recall finding <project> --add
+   - Append a finding via `apex_session(action="finding") <project> --add
      "Tag policy drift: deny=<list> modify=<list>; deployment must emit
      both sets to satisfy both layers." --json`.
    - Set `tag_contract.drift_detected = true` in the artifact JSON.
@@ -215,12 +215,12 @@ co-location flag from a project preference. Confirmed project choices do not res
 
 ### Step 4: Record decisions in `apex-recall`
 
-One `apex-recall decide --key … --value …` call per confirmation:
+One `apex_session(action="decide")` (`--key … --value …`) call per confirmation:
 
 ```bash
-apex-recall decide <project> --key required_rg_tags        --value "<comma-separated keys (casing)>" --json
-apex-recall decide <project> --key allowed_locations       --value "<region(s)> (confirmed against effective policy evidence)" --json
-apex-recall decide <project> --key rg_resource_same_region --value "<true|false> (RG + regional resources)" --json
+apex_session(action="decide") <project> --key required_rg_tags        --value "<comma-separated keys (casing)>" --json
+apex_session(action="decide") <project> --key allowed_locations       --value "<region(s)> (confirmed against effective policy evidence)" --json
+apex_session(action="decide") <project> --key rg_resource_same_region --value "<true|false> (RG + regional resources)" --json
 ```
 
 ### Step 5: Handle "Unknown — block" answers
@@ -238,15 +238,13 @@ resolved — only `Revise` and `Refresh governance` remain available.
 python3 -m json.tool agent-output/{project}/04-governance-constraints.json > /dev/null
 ```
 
-Artifact lint (H2 order, markdownlint) is owned by the lefthook
-`artifact-validation` pre-commit hook and the `10-Challenger` review — do not
-invoke `npm run lint:artifact-templates` or `markdownlint-cli2` here. See
-[`agent-authoring.instructions.md`](../../../instructions/agent-authoring.instructions.md#no-direct-markdownlint-on-agent-output-rule).
+Check H2 heading order via `apex_iac(action="check_h2_order")` and validate content via `rubber-duck` review — do not
+invoke `markdownlint-cli2` directly against `agent-output/**` (see [`../../apex-azure-artifacts/SKILL.md`](../../apex-azure-artifacts/SKILL.md)).
 
 ### Step 7: Checkpoint And Review
 
 ```bash
-apex-recall checkpoint <project> 3_5 phase_2_7_resolution --json
+apex_session(action="checkpoint") <project> 3_5 phase_2_7_resolution --json
 ```
 
 Run Phase 2.5 on the resolved artifact bytes, or reuse only a review whose
