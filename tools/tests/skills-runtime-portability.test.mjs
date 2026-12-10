@@ -337,7 +337,7 @@ test("validateBuiltPlugins enforces @microsoft/vally valid-refs, inline $PLUGIN_
   const tmpBuilt = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "apex-vally-gate-")));
   t.after(() => fs.rmSync(tmpBuilt, { recursive: true, force: true }));
 
-  buildPlugins({ outputDir: tmpBuilt, skipMcpBuild: true });
+  buildPlugins({ outputDir: tmpBuilt });
 
   // Clean build must pass all gates including @microsoft/vally (41/41) and LICENSE/README closure
   const cleanRes = await validateBuiltPlugins({ builtDir: tmpBuilt });
